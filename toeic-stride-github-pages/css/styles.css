@@ -435,6 +435,442 @@ textarea:focus-visible {
   flex-wrap: wrap;
 }
 
+/* ==========================================================================
+   Daily 4-Step Guided Routine (Home Workflow & In-Session Step Strip)
+   ========================================================================== */
+.routine-section {
+  margin-bottom: 1.5rem;
+}
+
+.routine-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  background: var(--bg-paper-doc);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 1rem 1.2rem;
+  margin-bottom: 0.9rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.routine-toolbar-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 220px;
+  flex: 1;
+}
+
+.routine-toolbar-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.routine-toolbar-title {
+  margin: 0;
+  font-size: 1.06rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.routine-overall-pill {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 0.16rem 0.58rem;
+  border-radius: 999px;
+  background: var(--brand-navy-soft);
+  color: var(--brand-navy);
+}
+
+.routine-overall-pill.all-done {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.routine-toolbar-hint {
+  margin: 0;
+  font-size: 0.83rem;
+  color: var(--text-secondary);
+}
+
+.routine-toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.preset-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+}
+
+.preset-label {
+  font-size: 0.77rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-right: 0.15rem;
+}
+
+.preset-chip {
+  padding: 0.32rem 0.65rem;
+  border-radius: 6px;
+  font-size: 0.77rem;
+  font-weight: 600;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.preset-chip:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.preset-chip.active {
+  background: var(--brand-navy-soft);
+  color: var(--brand-navy);
+  border-color: var(--border-strong);
+}
+
+.routine-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.routine-step-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.9rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 1.1rem 1.2rem;
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.routine-step-row:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.routine-step-row.is-current {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.routine-step-row.is-done {
+  background: var(--bg-paper-doc);
+}
+
+.routine-step-row.is-skipped {
+  opacity: 0.72;
+}
+
+.step-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.step-index-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  font-weight: 700;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  margin-top: 0.1rem;
+}
+
+.routine-step-row.is-current .step-index-badge {
+  background: var(--brand-navy);
+  color: var(--brand-on-navy);
+  border-color: var(--brand-navy);
+}
+
+.routine-step-row.is-done .step-index-badge {
+  background: var(--success);
+  color: #fff;
+  border-color: var(--success);
+}
+
+.step-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.step-title-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.step-title {
+  margin: 0;
+  font-size: 1.03rem;
+  font-weight: 700;
+}
+
+.step-status-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.5rem;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.step-status-tag.current {
+  background: var(--brand-navy-soft);
+  color: var(--brand-navy);
+}
+
+.step-status-tag.done {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.step-desc {
+  margin: 0.25rem 0 0.55rem;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.step-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  max-width: 380px;
+}
+
+.step-progress-bar {
+  flex: 1;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.step-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand-navy);
+  transition: width 0.25s ease;
+}
+
+.routine-step-row.is-done .step-progress-fill {
+  background: var(--success);
+}
+
+.step-progress-text {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.step-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.target-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0.22rem 0.45rem;
+}
+
+.target-stepper-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding-left: 0.15rem;
+}
+
+.stepper-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 0.92rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.stepper-btn:hover:not(:disabled) {
+  background: var(--brand-navy-soft);
+  border-color: var(--border-strong);
+  color: var(--brand-navy);
+}
+
+.stepper-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.target-num-input {
+  width: 44px;
+  height: 28px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  font-weight: 700;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  padding: 0 0.2rem;
+  -moz-appearance: textfield;
+}
+
+.target-num-input::-webkit-outer-spin-button,
+.target-num-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.target-unit-label {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  padding-right: 0.15rem;
+}
+
+/* Quick Access Secondary Modules Strip below Daily Steps */
+.quick-links-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  margin-top: 0.95rem;
+  padding: 0.85rem 1.1rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+/* In-Session Compact Guided Routine Strip (Vocab / Listening / Reading / Notebook) */
+.routine-strip {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 0.65rem 0.85rem;
+  margin-bottom: 1.1rem;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.routine-strip-steps {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.routine-strip-steps::-webkit-scrollbar {
+  display: none;
+}
+
+.strip-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.34rem 0.68rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.79rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid transparent;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.strip-step-pill:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.strip-step-pill.is-viewing {
+  background: var(--brand-navy-soft);
+  color: var(--brand-navy);
+  border-color: var(--border-strong);
+}
+
+.strip-step-pill.is-done {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.strip-step-num {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.strip-arrow {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  flex-shrink: 0;
+}
+
+.routine-handoff-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.6rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--success-soft);
+  color: var(--success);
+  font-size: 0.85rem;
+  font-weight: 600;
+  animation: fadeSlideIn 0.2s ease;
+}
+
 /* Tags & Badges */
 .tag {
   display: inline-flex;
@@ -1199,6 +1635,19 @@ textarea:focus-visible {
 
   .vocab-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 740px) {
+  .routine-step-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 1.25rem;
+  }
+
+  .step-controls {
+    justify-content: flex-end;
+    flex-wrap: nowrap;
   }
 }
 

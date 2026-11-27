@@ -8,6 +8,45 @@ export function getTodayKey() {
   return `${y}-${m}-${d}`;
 }
 
+export const DEFAULT_DAILY_TARGETS = {
+  vocab: 10,
+  listening: 5,
+  reading: 5,
+  mistakes: 3
+};
+
+export const ROUTINE_PRESETS = {
+  light: { id: 'light', label: '通勤輕量（約 10 分鐘）', targets: { vocab: 5, listening: 3, reading: 3, mistakes: 2 } },
+  standard: { id: 'standard', label: '標準穩健（約 25 分鐘）', targets: { vocab: 10, listening: 5, reading: 5, mistakes: 3 } },
+  intensive: { id: 'intensive', label: '考前衝刺（約 45 分鐘）', targets: { vocab: 20, listening: 8, reading: 10, mistakes: 5 } }
+};
+
+export function createDefaultDailyEntry() {
+  return {
+    wordsReviewed: 0,
+    questionsAnswered: 0,
+    listeningAnswered: 0,
+    readingAnswered: 0,
+    mistakesResolved: 0
+  };
+}
+
+export function normalizeDailyEntry(entry) {
+  const base = createDefaultDailyEntry();
+  if (!entry || typeof entry !== 'object') return base;
+  return {
+    wordsReviewed: Math.max(0, Number(entry.wordsReviewed) || 0),
+    questionsAnswered: Math.max(0, Number(entry.questionsAnswered) || 0),
+    listeningAnswered: Math.max(0, Number(entry.listeningAnswered) || 0),
+    readingAnswered: Math.max(0, Number(entry.readingAnswered) || 0),
+    mistakesResolved: Math.max(0, Number(entry.mistakesResolved) || 0)
+  };
+}
+
+export function getTodayProgress(state) {
+  return normalizeDailyEntry(state.dailyLog?.[getTodayKey()]);
+}
+
 export function createDefaultState() {
   return {
     schemaVersion: 1,
@@ -17,7 +56,8 @@ export function createDefaultState() {
       theme: 'all',          // 'all' | theme key
       accent: 'auto',        // 'auto' | 'en-US' | 'en-GB' | 'en-AU'
       rate: 1.0,             // 0.85 | 1.0 | 1.15
-      themeMode: 'light'     // 'light' | 'dark'
+      themeMode: 'light',    // 'light' | 'dark'
+      dailyTargets: { ...DEFAULT_DAILY_TARGETS }
     },
     // wordId -> { reps, interval, ease, dueAt, lastRating, reviews, updatedAt }
     srs: {},
@@ -30,9 +70,23 @@ export function createDefaultState() {
     savedQuestions: {},
     // itemId -> { text, updatedAt }
     notes: {},
-    // 'YYYY-MM-DD' -> { wordsReviewed, questionsAnswered }
+    // 'YYYY-MM-DD' -> { wordsReviewed, questionsAnswered, listeningAnswered, readingAnswered, mistakesResolved }
     dailyLog: {}
   };
+}
+
+function sanitizeTargets(rawTargets) {
+  const out = { ...DEFAULT_DAILY_TARGETS };
+  if (!rawTargets || typeof rawTargets !== 'object') return out;
+  for (const key of Object.keys(DEFAULT_DAILY_TARGETS)) {
+    if (rawTargets[key] !== undefined && rawTargets[key] !== null && rawTargets[key] !== '') {
+      const n = Math.round(Number(rawTargets[key]));
+      if (Number.isFinite(n)) {
+        out[key] = Math.max(0, Math.min(99, n));
+      }
+    }
+  }
+  return out;
 }
 
 export function loadState() {
@@ -41,10 +95,15 @@ export function loadState() {
     if (!raw) return createDefaultState();
     const parsed = JSON.parse(raw);
     const base = createDefaultState();
+    const mergedPrefs = {
+      ...base.prefs,
+      ...(parsed.prefs || {}),
+      dailyTargets: sanitizeTargets(parsed.prefs?.dailyTargets)
+    };
     return {
       ...base,
       ...parsed,
-      prefs: { ...base.prefs, ...(parsed.prefs || {}) },
+      prefs: mergedPrefs,
       srs: parsed.srs || {},
       questionStats: parsed.questionStats || {},
       mistakes: parsed.mistakes || {},
@@ -68,11 +127,36 @@ export function saveState(state) {
   }
 }
 
-export function logDailyActivity(state, { words = 0, questions = 0 }) {
+export function updateDailyTarget(state, stepKey, value) {
+  if (!(stepKey in DEFAULT_DAILY_TARGETS)) return;
+  if (!state.prefs.dailyTargets) {
+    state.prefs.dailyTargets = { ...DEFAULT_DAILY_TARGETS };
+  }
+  const clamped = Math.max(0, Math.min(99, Math.round(Number(value) || 0)));
+  state.prefs.dailyTargets[stepKey] = clamped;
+  saveState(state);
+  return clamped;
+}
+
+export function applyRoutinePreset(state, presetId) {
+  const preset = ROUTINE_PRESETS[presetId];
+  if (!preset) return null;
+  state.prefs.dailyTargets = { ...preset.targets };
+  saveState(state);
+  return state.prefs.dailyTargets;
+}
+
+export function logDailyActivity(
+  state,
+  { words = 0, questions = 0, listening = 0, reading = 0, mistakesResolved = 0 }
+) {
   const key = getTodayKey();
-  const cur = state.dailyLog[key] || { wordsReviewed: 0, questionsAnswered: 0 };
+  const cur = normalizeDailyEntry(state.dailyLog[key]);
   cur.wordsReviewed += words;
   cur.questionsAnswered += questions;
+  cur.listeningAnswered += listening;
+  cur.readingAnswered += reading;
+  cur.mistakesResolved += mistakesResolved;
   state.dailyLog[key] = cur;
 }
 
@@ -133,7 +217,14 @@ export function reviewVocabCard(state, wordId, rating) {
   return state.srs[wordId];
 }
 
-export function recordQuestionAttempt(state, questionId, selectedIndex, isCorrect, elapsedSec = 0) {
+export function recordQuestionAttempt(
+  state,
+  questionId,
+  selectedIndex,
+  isCorrect,
+  elapsedSec = 0,
+  meta = {}
+) {
   const now = Date.now();
   const prev = state.questionStats[questionId] || {
     correct: false,
@@ -144,6 +235,8 @@ export function recordQuestionAttempt(state, questionId, selectedIndex, isCorrec
     updatedAt: 0
   };
 
+  const wasUnresolvedMistake = Boolean(state.mistakes[questionId] && !state.mistakes[questionId].resolved);
+
   state.questionStats[questionId] = {
     correct: isCorrect,
     attempts: prev.attempts + 1,
@@ -153,6 +246,7 @@ export function recordQuestionAttempt(state, questionId, selectedIndex, isCorrec
     updatedAt: now
   };
 
+  let resolvedNow = false;
   if (!isCorrect) {
     const prevMistake = state.mistakes[questionId];
     state.mistakes[questionId] = {
@@ -169,10 +263,31 @@ export function recordQuestionAttempt(state, questionId, selectedIndex, isCorrec
       resolved: true,
       updatedAt: now
     };
+    if (wasUnresolvedMistake) {
+      resolvedNow = true;
+    }
   }
 
-  logDailyActivity(state, { questions: 1 });
+  const isListening = String(questionId).startsWith('l-');
+  const isReading = String(questionId).startsWith('r-');
+
+  logDailyActivity(state, {
+    questions: 1,
+    listening: !meta.isRetry && isListening ? 1 : 0,
+    reading: !meta.isRetry && isReading ? 1 : 0,
+    mistakesResolved: resolvedNow ? 1 : 0
+  });
   saveState(state);
+}
+
+export function markMistakeResolved(state, questionId) {
+  const existing = state.mistakes[questionId];
+  if (!existing || existing.resolved) return false;
+  existing.resolved = true;
+  existing.updatedAt = Date.now();
+  logDailyActivity(state, { mistakesResolved: 1 });
+  saveState(state);
+  return true;
 }
 
 export function toggleBookmark(state, type, itemId) {
@@ -253,12 +368,21 @@ export function estimateToeicScore(state) {
 export function mergeStates(local, remote) {
   if (!remote || typeof remote !== 'object') return local;
   const base = createDefaultState();
+  const remoteNewer = (remote.updatedAt || 0) > (local.updatedAt || 0);
+  const mergedPrefs = remoteNewer
+    ? { ...base.prefs, ...local.prefs, ...remote.prefs }
+    : { ...base.prefs, ...remote.prefs, ...local.prefs };
+
+  mergedPrefs.dailyTargets = sanitizeTargets(
+    remoteNewer
+      ? { ...(local.prefs?.dailyTargets || {}), ...(remote.prefs?.dailyTargets || {}) }
+      : { ...(remote.prefs?.dailyTargets || {}), ...(local.prefs?.dailyTargets || {}) }
+  );
+
   const merged = {
     ...base,
     updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0, Date.now()),
-    prefs: (remote.updatedAt || 0) > (local.updatedAt || 0)
-      ? { ...base.prefs, ...local.prefs, ...remote.prefs }
-      : { ...base.prefs, ...remote.prefs, ...local.prefs },
+    prefs: mergedPrefs,
     srs: {},
     questionStats: {},
     mistakes: {},
@@ -299,11 +423,14 @@ export function mergeStates(local, remote) {
   const logB = remote.dailyLog || {};
   const days = new Set([...Object.keys(logA), ...Object.keys(logB)]);
   for (const day of days) {
-    const da = logA[day] || { wordsReviewed: 0, questionsAnswered: 0 };
-    const db = logB[day] || { wordsReviewed: 0, questionsAnswered: 0 };
+    const da = normalizeDailyEntry(logA[day]);
+    const db = normalizeDailyEntry(logB[day]);
     merged.dailyLog[day] = {
-      wordsReviewed: Math.max(da.wordsReviewed || 0, db.wordsReviewed || 0),
-      questionsAnswered: Math.max(da.questionsAnswered || 0, db.questionsAnswered || 0)
+      wordsReviewed: Math.max(da.wordsReviewed, db.wordsReviewed),
+      questionsAnswered: Math.max(da.questionsAnswered, db.questionsAnswered),
+      listeningAnswered: Math.max(da.listeningAnswered, db.listeningAnswered),
+      readingAnswered: Math.max(da.readingAnswered, db.readingAnswered),
+      mistakesResolved: Math.max(da.mistakesResolved, db.mistakesResolved)
     };
   }
 

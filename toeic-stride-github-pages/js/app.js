@@ -6,6 +6,7 @@ import {
   saveState,
   reviewVocabCard,
   recordQuestionAttempt,
+  markMistakeResolved,
   toggleBookmark,
   isBookmarked,
   saveNote,
@@ -13,7 +14,12 @@ import {
   estimateToeicScore,
   mergeStates,
   exportStateAsJson,
-  getTodayKey
+  getTodayKey,
+  getTodayProgress,
+  updateDailyTarget,
+  applyRoutinePreset,
+  DEFAULT_DAILY_TARGETS,
+  ROUTINE_PRESETS
 } from './services/storage.js';
 import {
   loadSyncConfig,
@@ -247,22 +253,289 @@ export function navigate(route) {
 }
 
 // ==========================================================================
+// Daily 4-Step Guided Routine Engine
+// Order: Step 1 單字暖身 → Step 2 聽力訓練 → Step 3 閱讀刷題 → Step 4 錯題訂正
+// ==========================================================================
+function computeDailyRoutine() {
+  const today = getTodayProgress(state);
+  const targets = { ...DEFAULT_DAILY_TARGETS, ...(state.prefs.dailyTargets || {}) };
+  const { dueCount, unseenCount } = getDueVocabQueue();
+  const unresolvedCount = getUnresolvedMistakeIds().length;
+
+  const vocabSkipped = targets.vocab <= 0;
+  const vocabDone = vocabSkipped || today.wordsReviewed >= targets.vocab;
+  const vocabPct = vocabSkipped ? 100 : Math.min(100, Math.round((today.wordsReviewed / targets.vocab) * 100));
+
+  const listeningSkipped = targets.listening <= 0;
+  const listeningDone = listeningSkipped || today.listeningAnswered >= targets.listening;
+  const listeningPct = listeningSkipped ? 100 : Math.min(100, Math.round((today.listeningAnswered / targets.listening) * 100));
+
+  const readingSkipped = targets.reading <= 0;
+  const readingDone = readingSkipped || today.readingAnswered >= targets.reading;
+  const readingPct = readingSkipped ? 100 : Math.min(100, Math.round((today.readingAnswered / targets.reading) * 100));
+
+  const steps1to3Done = vocabDone && listeningDone && readingDone;
+  const mistakesSkipped = targets.mistakes <= 0;
+  const mistakesDone =
+    mistakesSkipped ||
+    today.mistakesResolved >= targets.mistakes ||
+    (today.mistakesResolved > 0 && unresolvedCount === 0) ||
+    (steps1to3Done && unresolvedCount === 0);
+
+  let mistakesPct = 0;
+  let mistakesProgressText = '';
+  let mistakesPillText = '';
+
+  if (mistakesSkipped) {
+    mistakesPct = 100;
+    mistakesProgressText = '已設為 0（今日略過）';
+    mistakesPillText = '略過';
+  } else if (mistakesDone && unresolvedCount === 0 && today.mistakesResolved === 0) {
+    mistakesPct = 100;
+    mistakesProgressText = '0 題待訂正（完美過關）';
+    mistakesPillText = '零錯題';
+  } else if (mistakesDone && unresolvedCount === 0) {
+    mistakesPct = 100;
+    mistakesProgressText = `已訂正 ${today.mistakesResolved} 題（錯題已清零）`;
+    mistakesPillText = `${today.mistakesResolved}題清零`;
+  } else if (!steps1to3Done && unresolvedCount === 0 && today.mistakesResolved === 0) {
+    mistakesPct = 0;
+    mistakesProgressText = '目前 0 題錯題（待前 3 步練習後複盤）';
+    mistakesPillText = '待複盤';
+  } else {
+    mistakesPct = Math.min(100, Math.round((today.mistakesResolved / targets.mistakes) * 100));
+    mistakesProgressText = `已訂正 ${today.mistakesResolved} / ${targets.mistakes} 題（剩餘 ${unresolvedCount} 題待訂正）`;
+    mistakesPillText = `${today.mistakesResolved}/${targets.mistakes}`;
+  }
+
+  const steps = [
+    {
+      num: 1,
+      key: 'vocab',
+      route: 'vocab',
+      title: '單字暖身',
+      shortTitle: '單字',
+      unit: '個單字',
+      target: targets.vocab,
+      current: today.wordsReviewed,
+      skipped: vocabSkipped,
+      done: vocabDone,
+      pct: vocabPct,
+      progressText: vocabSkipped ? '已設為 0（今日略過）' : `${today.wordsReviewed} / ${targets.vocab} 個單字`,
+      pillText: vocabSkipped ? '略過' : `${today.wordsReviewed}/${targets.vocab}`,
+      desc: `先用發音與商務例句喚醒記憶，為接下來的聽讀打底（目前待複習 ${dueCount} · 新字 ${unseenCount}）。`,
+      ctaLabel: vocabDone ? '繼續背單字' : (today.wordsReviewed > 0 ? '繼續單字暖身' : '開始第 1 步')
+    },
+    {
+      num: 2,
+      key: 'listening',
+      route: 'listening',
+      title: '聽力訓練',
+      shortTitle: '聽力',
+      unit: '題聽力',
+      target: targets.listening,
+      current: today.listeningAnswered,
+      skipped: listeningSkipped,
+      done: listeningDone,
+      pct: listeningPct,
+      progressText: listeningSkipped ? '已設為 0（今日略過）' : `${today.listeningAnswered} / ${targets.listening} 題聽力`,
+      pillText: listeningSkipped ? '略過' : `${today.listeningAnswered}/${targets.listening}`,
+      desc: '趁大腦專注度最高時先輸入美／英／澳口音，盲聽作答後對照逐句原文（Part 1–4）。',
+      ctaLabel: listeningDone ? '加練聽力' : (today.listeningAnswered > 0 ? '繼續聽力訓練' : '開始第 2 步')
+    },
+    {
+      num: 3,
+      key: 'reading',
+      route: 'reading',
+      title: '閱讀刷題',
+      shortTitle: '閱讀',
+      unit: '題閱讀',
+      target: targets.reading,
+      current: today.readingAnswered,
+      skipped: readingSkipped,
+      done: readingDone,
+      pct: readingPct,
+      progressText: readingSkipped ? '已設為 0（今日略過）' : `${today.readingAnswered} / ${targets.reading} 題閱讀`,
+      pillText: readingSkipped ? '略過' : `${today.readingAnswered}/${targets.reading}`,
+      desc: '搭配建議配速計時器練習 Part 5 詞性秒殺與 Part 6–7 商務書信定位，答錯自動入庫。',
+      ctaLabel: readingDone ? '加練閱讀' : (today.readingAnswered > 0 ? '繼續閱讀刷題' : '開始第 3 步')
+    },
+    {
+      num: 4,
+      key: 'mistakes',
+      route: 'notebook',
+      title: '錯題訂正',
+      shortTitle: '錯題',
+      unit: '題錯題',
+      target: targets.mistakes,
+      current: today.mistakesResolved,
+      skipped: mistakesSkipped,
+      done: mistakesDone,
+      pct: mistakesPct,
+      progressText: mistakesProgressText,
+      pillText: mistakesPillText,
+      desc: unresolvedCount > 0
+        ? `今日收尾複盤！目前錯題本有 ${unresolvedCount} 題待消滅，重練答對即標記為學會。`
+        : '今日收尾複盤！若前面聽力與閱讀有答錯題目，會在最後一步集中重練清零。',
+      ctaLabel: unresolvedCount > 0 ? '啟動錯題重練' : '查看錯題與收藏'
+    }
+  ];
+
+  const currentStep = steps.find((s) => !s.done) || null;
+  const completedCount = steps.filter((s) => s.done).length;
+  const allDone = completedCount === steps.length;
+
+  let activePresetId = null;
+  for (const p of Object.values(ROUTINE_PRESETS)) {
+    if (
+      p.targets.vocab === targets.vocab &&
+      p.targets.listening === targets.listening &&
+      p.targets.reading === targets.reading &&
+      p.targets.mistakes === targets.mistakes
+    ) {
+      activePresetId = p.id;
+      break;
+    }
+  }
+
+  return {
+    steps,
+    currentStep,
+    completedCount,
+    allDone,
+    activePresetId,
+    unresolvedCount
+  };
+}
+
+function goToRoutineStep(stepKey) {
+  if (stepKey === 'vocab') {
+    ui.vocabMode = 'srs';
+    navigate('vocab');
+    return;
+  }
+  if (stepKey === 'listening') {
+    navigate('listening');
+    return;
+  }
+  if (stepKey === 'reading') {
+    navigate('reading');
+    return;
+  }
+  if (stepKey === 'mistakes') {
+    ui.notebookTab = 'mistakes';
+    const ids = getUnresolvedMistakeIds();
+    if (ids.length > 0) {
+      ui.retryQueue = ids;
+      ui.retryCursor = 0;
+      ui.retryMode = true;
+      for (const id of ids) delete ui.sessionAnswers[id];
+    } else {
+      ui.retryMode = false;
+    }
+    navigate('notebook');
+  }
+}
+
+function notifyRoutineTransition(beforeRoutine, afterRoutine, stepKey) {
+  const beforeStep = beforeRoutine.steps.find((s) => s.key === stepKey);
+  const afterStep = afterRoutine.steps.find((s) => s.key === stepKey);
+  if (!beforeStep || !afterStep) return;
+
+  if (!beforeRoutine.allDone && afterRoutine.allDone) {
+    showToast('🏆 太棒了！今日四個多益學習步驟已全數達標！');
+    return;
+  }
+
+  if (!beforeStep.done && afterStep.done && !afterStep.skipped) {
+    const next = afterRoutine.currentStep;
+    if (next) {
+      showToast(`🎉 第 ${afterStep.num} 步「${afterStep.title}」達標！下一步：${next.title}`);
+    }
+  }
+}
+
+function renderRoutineStrip(viewingKey) {
+  const routine = computeDailyRoutine();
+  const thisStep = routine.steps.find((s) => s.key === viewingKey);
+
+  let handoffHtml = '';
+  if (thisStep && thisStep.done && !thisStep.skipped) {
+    if (routine.allDone) {
+      handoffHtml = `
+        <div class="routine-handoff-bar" id="routine-handoff-banner">
+          <span>🏆 今日四步驟已全數通關！您可繼續自由練習或返回總覽查看統計。</span>
+          <button class="btn btn-primary btn-sm" data-action="go-route" data-route="home">返回今日總覽 →</button>
+        </div>
+      `;
+    } else if (routine.currentStep) {
+      handoffHtml = `
+        <div class="routine-handoff-bar" id="routine-handoff-banner">
+          <span>✓ 第 ${thisStep.num} 步「${esc(thisStep.title)}」已達標（${esc(thisStep.progressText)}）！</span>
+          <button id="btn-next-routine-step" class="btn btn-primary btn-sm" data-action="go-routine-step" data-step="${routine.currentStep.key}">
+            下一步：第 ${routine.currentStep.num} 步・${esc(routine.currentStep.title)} →
+          </button>
+        </div>
+      `;
+    }
+  }
+
+  return `
+    <div class="routine-strip" aria-label="每日學習步驟進度列">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem;">
+        <div class="routine-strip-steps">
+          ${routine.steps.map((s, idx) => `
+            ${idx > 0 ? '<span class="strip-arrow" aria-hidden="true">→</span>' : ''}
+            <button
+              class="strip-step-pill ${s.done ? 'is-done' : ''} ${s.key === viewingKey ? 'is-viewing' : ''}"
+              data-action="go-routine-step"
+              data-step="${s.key}"
+              title="切換至第 ${s.num} 步：${esc(s.title)}"
+            >
+              <span class="strip-step-num">${s.done ? '✓' : `${s.num}.`}</span>
+              <span>${esc(s.shortTitle)}</span>
+              <span class="strip-step-num">(${esc(s.pillText)})</span>
+            </button>
+          `).join('')}
+        </div>
+        <button class="btn btn-ghost btn-sm" data-action="go-route" data-route="home" title="返回首頁調整每日題數目標">
+          調整目標
+        </button>
+      </div>
+      ${handoffHtml}
+    </div>
+  `;
+}
+
+// ==========================================================================
 // VIEW 1: 今日學習總覽 (Home Study Hub)
 // ==========================================================================
 function renderHomeView() {
-  const today = state.dailyLog[getTodayKey()] || { wordsReviewed: 0, questionsAnswered: 0 };
+  const today = getTodayProgress(state);
   const streak = calculateStreak(state.dailyLog);
   const est = estimateToeicScore(state);
   const { dueCount, unseenCount } = getDueVocabQueue();
   const unresolvedCount = getUnresolvedMistakeIds().length;
   const masteredWords = Object.values(state.srs).filter((s) => s.interval >= 3).length;
+  const routine = computeDailyRoutine();
+
+  const heroBtnHtml = routine.allDone
+    ? `<button id="btn-start-daily-routine" class="btn btn-primary" data-action="go-routine-step" data-step="vocab">🏆 今日四步驟已全數完成 · 自由加練</button>`
+    : `<button id="btn-start-daily-routine" class="btn btn-primary" data-action="go-routine-step" data-step="${routine.currentStep.key}">
+        ▶ ${routine.completedCount === 0 && routine.currentStep.current === 0
+          ? `開始今日第 1 步：${esc(routine.currentStep.title)}`
+          : `繼續第 ${routine.currentStep.num} 步：${esc(routine.currentStep.title)}`}
+      </button>`;
 
   return `
     <section aria-labelledby="home-heading">
       <div class="page-title-row">
         <div>
           <h1 id="home-heading" class="page-heading">今日多益研習計畫</h1>
-          <p class="page-subheading">支援手機通勤單字卡、平板分割畫面閱讀與電腦計時實戰，學習紀錄可透過 GitHub Gist 跨裝置同步。</p>
+          <p class="page-subheading">跟著「單字暖身 → 聽力輸入 → 閱讀實戰 → 錯題訂正」四步節奏推進，每個步驟皆可直接自訂每日目標題數。</p>
+        </div>
+        <div>
+          ${heroBtnHtml}
         </div>
       </div>
 
@@ -280,7 +553,7 @@ function renderHomeView() {
         <div class="metric-item">
           <div class="metric-label">今日完成進度</div>
           <div class="metric-value">${today.wordsReviewed + today.questionsAnswered}</div>
-          <div class="metric-note">單字 ${today.wordsReviewed} 次 · 刷題 ${today.questionsAnswered} 題</div>
+          <div class="metric-note">單字 ${today.wordsReviewed} · 聽力 ${today.listeningAnswered} · 閱讀 ${today.readingAnswered}</div>
         </div>
         <div class="metric-item">
           <div class="metric-label">連續學習天數</div>
@@ -289,63 +562,128 @@ function renderHomeView() {
         </div>
       </div>
 
-      <div class="study-tracks">
-        <article class="track-row">
-          <div>
-            <div class="track-meta">
-              <span class="tag tag-part">SRS 記憶演算法</span>
-              <span class="tag tag-foundation">550–700</span>
-              <span class="tag tag-gold">750–860+</span>
+      <div class="routine-section" aria-labelledby="routine-section-title">
+        <div class="routine-toolbar">
+          <div class="routine-toolbar-main">
+            <div class="routine-toolbar-title-row">
+              <h2 id="routine-section-title" class="routine-toolbar-title">每日四步闖關清單</h2>
+              <span class="routine-overall-pill ${routine.allDone ? 'all-done' : ''}">
+                ${routine.allDone ? '✓ 今日 4 / 4 步全數達標' : `今日進度 ${routine.completedCount} / ${routine.steps.length} 步`}
+              </span>
             </div>
-            <h2 class="track-title">高頻多益單字記憶卡（含發音與商務例句）</h2>
-            <p class="track-desc">涵蓋六大商務情境、必考搭配詞與多益陷阱提醒，依熟悉度自動排程下次複習時間。</p>
+            <p class="routine-toolbar-hint">點擊「− / ＋」或直接輸入數字即可自訂各步驟目標（設為 0 代表今日略過該步）。</p>
           </div>
-          <div class="track-actions">
-            <button id="home-go-srs" class="btn btn-primary" data-action="go-route" data-route="vocab">開始複習單字</button>
-          </div>
-        </article>
 
-        <article class="track-row">
-          <div>
-            <div class="track-meta">
-              <span class="tag tag-part">Part 5 · Part 6 · Part 7</span>
-              <span class="tag tag-theme">計時配速與詳解</span>
+          <div class="routine-toolbar-controls">
+            <div class="preset-group" role="group" aria-label="快速套用每日份量範本">
+              <span class="preset-label">快速範本：</span>
+              <button class="preset-chip ${routine.activePresetId === 'light' ? 'active' : ''}" data-action="apply-routine-preset" data-preset="light">通勤 10 分鐘</button>
+              <button class="preset-chip ${routine.activePresetId === 'standard' ? 'active' : ''}" data-action="apply-routine-preset" data-preset="standard">標準 25 分鐘</button>
+              <button class="preset-chip ${routine.activePresetId === 'intensive' ? 'active' : ''}" data-action="apply-routine-preset" data-preset="intensive">衝刺 45 分鐘</button>
             </div>
-            <h2 class="track-title">文法與商務閱讀刷題室</h2>
-            <p class="track-desc">平板與電腦自動啟用「左文右題」雙欄閱讀模式，支援單題解析與整回計時測驗。</p>
           </div>
-          <div class="track-actions">
-            <button id="home-go-reading" class="btn btn-primary" data-action="go-route" data-route="reading">進入閱讀刷題</button>
-          </div>
-        </article>
+        </div>
 
-        <article class="track-row">
-          <div>
-            <div class="track-meta">
-              <span class="tag tag-part">Part 1 – Part 4</span>
-              <span class="tag tag-theme">美 / 英 / 澳三國口音</span>
-            </div>
-            <h2 class="track-title">多益聽力口音實戰訓練</h2>
-            <p class="track-desc">模擬真實考試盲聽選項與雙人對話，自由切換美國、英國、澳洲口音與三段語速精聽。</p>
-          </div>
-          <div class="track-actions">
-            <button id="home-go-listening" class="btn btn-primary" data-action="go-route" data-route="listening">開始聽力訓練</button>
-          </div>
-        </article>
+        <div class="routine-step-list">
+          ${routine.steps.map((step) => {
+            const isCurrent = routine.currentStep && routine.currentStep.key === step.key;
+            const rowCls = [
+              'routine-step-row',
+              step.done ? 'is-done' : '',
+              isCurrent ? 'is-current' : '',
+              step.skipped ? 'is-skipped' : ''
+            ].filter(Boolean).join(' ');
 
-        <article class="track-row">
-          <div>
-            <div class="track-meta">
-              <span class="tag tag-part">自動收錄</span>
-              <span class="tag tag-theme">支援個人學習筆記</span>
-            </div>
-            <h2 class="track-title">錯題本重練與重點收藏夾</h2>
-            <p class="track-desc">所有答錯題目自動歸檔，目前共有 <strong>${unresolvedCount}</strong> 題待訂正；答對後自動標記為已學會。</p>
+            let statusTag = `<span class="step-status-tag">待進行</span>`;
+            if (step.skipped) {
+              statusTag = `<span class="step-status-tag">今日略過</span>`;
+            } else if (step.done) {
+              statusTag = `<span class="step-status-tag done">✓ 已達標</span>`;
+            } else if (isCurrent) {
+              statusTag = `<span class="step-status-tag current">● 目前步驟</span>`;
+            }
+
+            const btnStyle = isCurrent ? 'btn-primary' : 'btn-secondary';
+
+            return `
+              <article id="routine-card-${step.key}" class="${rowCls}">
+                <div class="step-lead">
+                  <div class="step-index-badge" aria-hidden="true">${step.done ? '✓' : step.num}</div>
+                  <div class="step-info">
+                    <div class="step-title-line">
+                      <h3 class="step-title">Step ${step.num} · ${esc(step.title)}</h3>
+                      ${statusTag}
+                    </div>
+                    <p class="step-desc">${esc(step.desc)}</p>
+                    <div class="step-progress-wrap">
+                      <div class="step-progress-bar" role="progressbar" aria-valuenow="${step.pct}" aria-valuemin="0" aria-valuemax="100">
+                        <div class="step-progress-fill" style="width:${step.pct}%;"></div>
+                      </div>
+                      <span class="step-progress-text">${esc(step.progressText)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="step-controls">
+                  <div class="target-stepper" aria-label="${esc(step.title)}每日目標設定">
+                    <span class="target-stepper-label">每日目標</span>
+                    <button
+                      type="button"
+                      class="stepper-btn"
+                      data-action="adjust-step-target"
+                      data-step="${step.key}"
+                      data-delta="-1"
+                      aria-label="減少${esc(step.title)}目標"
+                      ${step.target <= 0 ? 'disabled' : ''}
+                    >−</button>
+                    <input
+                      id="target-input-${step.key}"
+                      type="number"
+                      min="0"
+                      max="99"
+                      inputmode="numeric"
+                      class="target-num-input"
+                      data-step-target-input="${step.key}"
+                      value="${step.target}"
+                      aria-label="${esc(step.title)}目標數量"
+                    />
+                    <button
+                      type="button"
+                      class="stepper-btn"
+                      data-action="adjust-step-target"
+                      data-step="${step.key}"
+                      data-delta="1"
+                      aria-label="增加${esc(step.title)}目標"
+                      ${step.target >= 99 ? 'disabled' : ''}
+                    >＋</button>
+                    <span class="target-unit-label">${esc(step.unit)}</span>
+                  </div>
+
+                  <button
+                    id="home-step-go-${step.key}"
+                    class="btn ${btnStyle}"
+                    data-action="go-routine-step"
+                    data-step="${step.key}"
+                  >
+                    ${esc(step.ctaLabel)}
+                  </button>
+                </div>
+              </article>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="quick-links-row">
+          <span style="font-size:0.84rem; color:var(--text-secondary);">
+            <strong>自由研習捷徑：</strong>除了按步驟闖關，您也可以隨時直接查單字總表、挑選特定大題或檢視收藏筆記。
+          </span>
+          <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+            <button class="btn btn-secondary btn-sm" data-action="open-glossary">單字總表檢索</button>
+            <button class="btn btn-secondary btn-sm" data-action="go-route" data-route="listening">Part 1–4 聽力題庫</button>
+            <button class="btn btn-secondary btn-sm" data-action="go-route" data-route="reading">Part 5–7 閱讀題庫</button>
+            <button class="btn btn-secondary btn-sm" data-action="open-bookmarks">重點收藏夾</button>
           </div>
-          <div class="track-actions">
-            <button id="home-go-notebook" class="btn btn-secondary" data-action="go-route" data-route="notebook">打開錯題與收藏</button>
-          </div>
-        </article>
+        </div>
       </div>
 
       <div class="surface-card" style="margin-top: 1.25rem;">
@@ -387,9 +725,10 @@ function renderVocabView() {
   const card = ensureCurrentVocabCard();
 
   const headerHtml = `
+    ${renderRoutineStrip('vocab')}
     <div class="page-title-row">
       <div>
-        <h1 class="page-heading">高頻多益單字研習</h1>
+        <h1 class="page-heading">Step 1 · 高頻多益單字研習</h1>
         <p class="page-subheading">目前篩選範圍共 ${queue.length} 字（今日待複習 ${dueCount} · 未學新字 ${unseenCount}）</p>
       </div>
       <div class="segmented-tabs" role="tablist">
@@ -624,10 +963,18 @@ function renderReadingView() {
   const items = getFilteredReadingItems();
   if (ui.readingIndex >= items.length) ui.readingIndex = 0;
 
+  const nextReadingPartMap = {
+    part5: { part: 'part6', label: '續練 Part 6 段落填空 →' },
+    part6: { part: 'part7', label: '續練 Part 7 閱讀測驗 →' },
+    part7: null
+  };
+  const nextPartInfo = nextReadingPartMap[ui.readingPart];
+
   const topTabs = `
+    ${renderRoutineStrip('reading')}
     <div class="page-title-row">
       <div>
-        <h1 class="page-heading">文法與商務閱讀刷題室</h1>
+        <h1 class="page-heading">Step 3 · 文法與商務閱讀刷題室</h1>
         <p class="page-subheading">支援逐題即時解析與整回計時實戰；答錯題目將自動收錄至錯題本。</p>
       </div>
       <div class="segmented-tabs" role="tablist">
@@ -650,6 +997,7 @@ function renderReadingView() {
   if (ui.readingPart === 'part5') {
     const targetTotal = items.reduce((acc, q) => acc + (q.targetSeconds || 25), 0);
     const currentQ = items[ui.readingIndex];
+    const atLastItem = ui.readingIndex >= items.length - 1;
 
     return `
       <section>
@@ -665,10 +1013,14 @@ function renderReadingView() {
             </button>
           </div>
           ${!ui.examMode ? `
-            <div style="display:flex; gap:0.4rem; align-items:center;">
+            <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
               <span style="font-size:0.85rem; color:var(--text-secondary);">第 ${ui.readingIndex + 1} / ${items.length} 題</span>
               <button class="btn btn-secondary btn-sm" data-action="reading-prev" ${ui.readingIndex === 0 ? 'disabled' : ''}>上一題</button>
-              <button class="btn btn-primary btn-sm" data-action="reading-next" ${ui.readingIndex >= items.length - 1 ? 'disabled' : ''}>下一題</button>
+              ${!atLastItem ? `
+                <button class="btn btn-primary btn-sm" data-action="reading-next">下一題</button>
+              ` : nextPartInfo ? `
+                <button class="btn btn-primary btn-sm" data-action="set-reading-part" data-part="${nextPartInfo.part}">${esc(nextPartInfo.label)}</button>
+              ` : ''}
             </div>
           ` : ''}
         </div>
@@ -695,6 +1047,7 @@ function renderReadingView() {
 
   // Part 6 & Part 7 Split-Pane View
   const set = items[ui.readingIndex];
+  const atLastSet = ui.readingIndex >= items.length - 1;
   const passageContent = ui.readingPart === 'part6'
     ? `
       <div class="doc-badge-bar">
@@ -729,10 +1082,14 @@ function renderReadingView() {
             ${ui.examMode ? '模式：整組寫完統一對答案' : '模式：逐題即時看詳解'}
           </button>
         </div>
-        <div style="display:flex; gap:0.4rem; align-items:center;">
+        <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
           <span style="font-size:0.85rem; color:var(--text-secondary);">題組 ${ui.readingIndex + 1} / ${items.length}</span>
           <button class="btn btn-secondary btn-sm" data-action="reading-prev" ${ui.readingIndex === 0 ? 'disabled' : ''}>上一組</button>
-          <button class="btn btn-primary btn-sm" data-action="reading-next" ${ui.readingIndex >= items.length - 1 ? 'disabled' : ''}>下一組</button>
+          ${!atLastSet ? `
+            <button class="btn btn-primary btn-sm" data-action="reading-next">下一組</button>
+          ` : nextPartInfo ? `
+            <button class="btn btn-primary btn-sm" data-action="set-reading-part" data-part="${nextPartInfo.part}">${esc(nextPartInfo.label)}</button>
+          ` : ''}
         </div>
       </div>
 
@@ -769,10 +1126,19 @@ function renderListeningView() {
   const sets = getFilteredListeningSets();
   if (ui.listeningIndex >= sets.length) ui.listeningIndex = 0;
 
+  const nextListeningPartMap = {
+    part1: { part: 'part2', label: '續練 Part 2 應答 →' },
+    part2: { part: 'part3', label: '續練 Part 3 對話 →' },
+    part3: { part: 'part4', label: '續練 Part 4 獨白 →' },
+    part4: null
+  };
+  const nextPartInfo = nextListeningPartMap[ui.listeningPart];
+
   const topTabs = `
+    ${renderRoutineStrip('listening')}
     <div class="page-title-row">
       <div>
-        <h1 class="page-heading">多益聽力多口音訓練室</h1>
+        <h1 class="page-heading">Step 2 · 多益聽力多口音訓練室</h1>
         <p class="page-subheading">自由切換美式、英式、澳洲口音與播放語速，訓練正式考場聽力辨音敏銳度。</p>
       </div>
       <div class="segmented-tabs" role="tablist">
@@ -794,6 +1160,7 @@ function renderListeningView() {
   }
 
   const set = sets[ui.listeningIndex];
+  const atLastSet = ui.listeningIndex >= sets.length - 1;
   const effectiveAccent = state.prefs.accent === 'auto' ? (set.accentHint || 'en-US') : state.prefs.accent;
   const allAnswered = set.questions.every((q) => ui.sessionAnswers[q.id] !== undefined);
 
@@ -818,12 +1185,16 @@ function renderListeningView() {
               <option value="1.15" ${Number(state.prefs.rate) === 1.15 ? 'selected' : ''}>語速：1.15x 實戰強化</option>
             </select>
           </div>
-          <div style="display:flex; align-items:center; gap:0.45rem;">
+          <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
             <button class="btn btn-secondary btn-sm" data-action="toggle-transcript">
               ${ui.showTranscript || allAnswered ? '隱藏原文' : '顯示聽力原文輔助'}
             </button>
             <button class="btn btn-secondary btn-sm" data-action="listening-prev" ${ui.listeningIndex === 0 ? 'disabled' : ''}>上一題組</button>
-            <button class="btn btn-secondary btn-sm" data-action="listening-next" ${ui.listeningIndex >= sets.length - 1 ? 'disabled' : ''}>下一題組</button>
+            ${!atLastSet ? `
+              <button class="btn btn-primary btn-sm" data-action="listening-next">下一題組</button>
+            ` : nextPartInfo ? `
+              <button class="btn btn-primary btn-sm" data-action="set-listening-part" data-part="${nextPartInfo.part}">${esc(nextPartInfo.label)}</button>
+            ` : ''}
           </div>
         </div>
 
@@ -846,6 +1217,16 @@ function renderListeningView() {
       <div class="question-stack">
         ${set.questions.map((q) => renderQuestionCardHtml(q, { showFeedback: true, blindOptions: Boolean(q.blindOptions) })).join('')}
       </div>
+
+      ${allAnswered && (!atLastSet || nextPartInfo) ? `
+        <div style="margin-top:1rem; display:flex; justify-content:flex-end;">
+          ${!atLastSet ? `
+            <button class="btn btn-primary" data-action="listening-next">前往下一題組 →</button>
+          ` : `
+            <button class="btn btn-primary" data-action="set-listening-part" data-part="${nextPartInfo.part}">${esc(nextPartInfo.label)}</button>
+          `}
+        </div>
+      ` : ''}
     </section>
   `;
 }
@@ -863,9 +1244,10 @@ function renderNotebookView() {
   const savedQuestionIds = Object.keys(state.savedQuestions).filter((id) => isBookmarked(state.savedQuestions, id) && QUESTION_INDEX.has(id));
 
   const headerHtml = `
+    ${renderRoutineStrip('mistakes')}
     <div class="page-title-row">
       <div>
-        <h1 class="page-heading">錯題本與重點收藏夾</h1>
+        <h1 class="page-heading">Step 4 · 錯題本與重點收藏夾</h1>
         <p class="page-subheading">答錯的題目會自動記錄錯誤次數；在「錯題重練」中答對即可標記為已訂正。</p>
       </div>
       <div class="segmented-tabs" role="tablist">
@@ -881,6 +1263,7 @@ function renderNotebookView() {
   if (ui.retryMode && ui.retryQueue.length > 0) {
     const qId = ui.retryQueue[ui.retryCursor];
     const q = QUESTION_INDEX.get(qId);
+    const hasAnsweredRetry = ui.sessionAnswers[qId] !== undefined;
     return `
       <section>
         ${headerHtml}
@@ -891,6 +1274,26 @@ function renderNotebookView() {
             ${ui.retryCursor < ui.retryQueue.length - 1 ? `<button class="btn btn-primary btn-sm" data-action="next-retry">下一題錯題</button>` : ''}
           </div>
         </div>
+        ${q.parentSet && q.parentSet.audioLines ? `
+          <div class="audio-console" style="margin-bottom:1rem;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
+              <strong>聽力錯題重聽：${esc(q.parentSet.title || '')}</strong>
+              <button class="btn btn-primary btn-sm" data-action="toggle-play-retry-audio" data-qid="${q.id}">
+                ${ui.isPlayingAudio ? '⏹ 停止播放' : '▶ 重播本題音檔'}
+              </button>
+            </div>
+            ${q.parentSet.sceneSvg ? `<div class="scene-frame">${q.parentSet.sceneSvg}</div>` : ''}
+            ${hasAnsweredRetry ? `
+              <div class="transcript-box">
+                ${q.parentSet.audioLines.map((line, idx) => `
+                  <div class="transcript-line ${ui.activeAudioLine === idx ? 'speaking' : ''}" data-transcript-idx="${idx}">
+                    <strong>${esc(line.speaker)}:</strong> ${esc(line.text)}
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
         ${q.parentSet && q.parentSet.passageHtml ? `<div class="passage-pane" style="margin-bottom:1rem;"><div class="doc-body">${q.parentSet.passageHtml}</div></div>` : ''}
         ${q.parentSet && q.parentSet.documents ? `<div class="passage-pane" style="margin-bottom:1rem;">${q.parentSet.documents.map((d) => `<div class="doc-body">${d.contentHtml}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
         ${renderQuestionCardHtml(q, { showFeedback: true })}
@@ -1041,6 +1444,22 @@ function renderMain() {
   else if (ui.route === 'listening') root.innerHTML = renderListeningView();
   else if (ui.route === 'notebook') root.innerHTML = renderNotebookView();
 
+  // Wire inline daily step target inputs on Home View
+  document.querySelectorAll('[data-step-target-input]').forEach((inputEl) => {
+    inputEl.addEventListener('change', (e) => {
+      const stepKey = e.target.dataset.stepTargetInput;
+      updateDailyTarget(state, stepKey, e.target.value);
+      renderMain();
+      scheduleBackgroundSync();
+    });
+    inputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.target.blur();
+      }
+    });
+  });
+
   // Wire dynamic inputs inside views
   const searchInput = document.getElementById('vocab-search-input');
   if (searchInput) {
@@ -1082,6 +1501,46 @@ function handleActionClick(btn) {
     return;
   }
 
+  if (action === 'go-routine-step') {
+    goToRoutineStep(btn.dataset.step);
+    return;
+  }
+
+  if (action === 'adjust-step-target') {
+    const stepKey = btn.dataset.step;
+    const delta = Number(btn.dataset.delta) || 0;
+    const currentVal = Number(state.prefs.dailyTargets?.[stepKey] ?? DEFAULT_DAILY_TARGETS[stepKey] ?? 0);
+    updateDailyTarget(state, stepKey, currentVal + delta);
+    renderMain();
+    scheduleBackgroundSync();
+    return;
+  }
+
+  if (action === 'apply-routine-preset') {
+    const presetId = btn.dataset.preset;
+    const preset = ROUTINE_PRESETS[presetId];
+    if (preset) {
+      applyRoutinePreset(state, presetId);
+      showToast(`已套用「${preset.label}」目標設定`);
+      renderMain();
+      scheduleBackgroundSync();
+    }
+    return;
+  }
+
+  if (action === 'open-glossary') {
+    ui.vocabMode = 'glossary';
+    navigate('vocab');
+    return;
+  }
+
+  if (action === 'open-bookmarks') {
+    ui.notebookTab = 'savedWords';
+    ui.retryMode = false;
+    navigate('notebook');
+    return;
+  }
+
   if (action === 'set-vocab-mode') {
     ui.vocabMode = btn.dataset.mode;
     renderMain();
@@ -1101,13 +1560,16 @@ function handleActionClick(btn) {
   if (action === 'rate-card') {
     const rating = Number(btn.dataset.rating);
     if (!ui.currentCardId) return;
+    const beforeRoutine = computeDailyRoutine();
     const prevId = ui.currentCardId;
     reviewVocabCard(state, prevId, rating);
+    const afterRoutine = computeDailyRoutine();
     const { queue } = getDueVocabQueue();
     const nextCandidate = queue.find((w) => w.id !== prevId) || queue[0];
     ui.currentCardId = nextCandidate ? nextCandidate.id : null;
     ui.cardFlipped = false;
     renderMain();
+    notifyRoutineTransition(beforeRoutine, afterRoutine, 'vocab');
     scheduleBackgroundSync();
     return;
   }
@@ -1152,6 +1614,7 @@ function handleActionClick(btn) {
     ui.examSubmitted = false;
     startTimer();
     renderMain();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
 
@@ -1187,14 +1650,25 @@ function handleActionClick(btn) {
     ui.sessionAnswers[qId] = choiceIdx;
 
     if (!ui.examMode || ui.route !== 'reading') {
+      const beforeRoutine = computeDailyRoutine();
       const isCorrect = choiceIdx === q.answer;
-      recordQuestionAttempt(state, qId, choiceIdx, isCorrect, ui.timerSec);
+      const isRetry = Boolean(ui.route === 'notebook' && ui.retryMode);
+      recordQuestionAttempt(state, qId, choiceIdx, isCorrect, ui.timerSec, { isRetry });
+      const afterRoutine = computeDailyRoutine();
       updateNavBadges();
+
       if (!isCorrect) {
         showToast('已自動收錄至「錯題本」供日後重練');
-      } else if (ui.retryMode) {
+      } else if (isRetry) {
         showToast('訂正成功！本題已標記為學會');
       }
+
+      const activeKey = isRetry
+        ? 'mistakes'
+        : String(qId).startsWith('l-')
+          ? 'listening'
+          : 'reading';
+      notifyRoutineTransition(beforeRoutine, afterRoutine, activeKey);
       scheduleBackgroundSync();
     }
     renderMain();
@@ -1204,6 +1678,7 @@ function handleActionClick(btn) {
   if (action === 'submit-exam') {
     stopTimer();
     ui.examSubmitted = true;
+    const beforeRoutine = computeDailyRoutine();
     const items = getFilteredReadingItems();
     const targetQuestions = ui.readingPart === 'part5'
       ? items
@@ -1215,11 +1690,13 @@ function handleActionClick(btn) {
       const isCorrect = picked === q.answer;
       if (isCorrect) correctCount += 1;
       if (picked !== undefined) {
-        recordQuestionAttempt(state, q.id, picked, isCorrect, ui.timerSec);
+        recordQuestionAttempt(state, q.id, picked, isCorrect, ui.timerSec, { isRetry: false });
       }
     }
+    const afterRoutine = computeDailyRoutine();
     updateNavBadges();
     showToast(`批改完成：答對 ${correctCount} / ${targetQuestions.length} 題！`);
+    notifyRoutineTransition(beforeRoutine, afterRoutine, 'reading');
     renderMain();
     scheduleBackgroundSync();
     return;
@@ -1240,6 +1717,7 @@ function handleActionClick(btn) {
     ui.listeningIndex = 0;
     ui.showTranscript = false;
     renderMain();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
 
@@ -1250,6 +1728,7 @@ function handleActionClick(btn) {
     ui.showTranscript = false;
     ui.listeningIndex += action === 'listening-next' ? 1 : -1;
     renderMain();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
 
@@ -1292,7 +1771,42 @@ function handleActionClick(btn) {
     return;
   }
 
+  if (action === 'toggle-play-retry-audio') {
+    if (ui.isPlayingAudio) {
+      stopSpeech();
+      ui.isPlayingAudio = false;
+      ui.activeAudioLine = -1;
+      renderMain();
+      return;
+    }
+    const q = QUESTION_INDEX.get(btn.dataset.qid);
+    const set = q?.parentSet;
+    if (!set?.audioLines) return;
+    const accent = state.prefs.accent === 'auto' ? (set.accentHint || 'en-US') : state.prefs.accent;
+    ui.isPlayingAudio = true;
+    renderMain();
+
+    speakDialogue(set.audioLines, {
+      accent,
+      rate: Number(state.prefs.rate) || 1.0,
+      onLineChange: (lineIdx) => {
+        ui.activeAudioLine = lineIdx;
+        document.querySelectorAll('[data-transcript-idx]').forEach((el) => {
+          el.classList.toggle('speaking', Number(el.dataset.transcriptIdx) === lineIdx);
+        });
+      },
+      onComplete: () => {
+        ui.isPlayingAudio = false;
+        ui.activeAudioLine = -1;
+        renderMain();
+      }
+    });
+    return;
+  }
+
   if (action === 'set-notebook-tab') {
+    stopSpeech();
+    ui.isPlayingAudio = false;
     ui.notebookTab = btn.dataset.tab;
     ui.retryMode = false;
     renderMain();
@@ -1301,12 +1815,12 @@ function handleActionClick(btn) {
 
   if (action === 'mark-resolved') {
     const id = btn.dataset.id;
-    if (state.mistakes[id]) {
-      state.mistakes[id].resolved = true;
-      state.mistakes[id].updatedAt = Date.now();
-      saveState(state);
+    const beforeRoutine = computeDailyRoutine();
+    if (markMistakeResolved(state, id)) {
+      const afterRoutine = computeDailyRoutine();
       updateNavBadges();
       showToast('已標記為學會並移至已訂正清單');
+      notifyRoutineTransition(beforeRoutine, afterRoutine, 'mistakes');
       renderMain();
       scheduleBackgroundSync();
     }
@@ -1325,12 +1839,18 @@ function handleActionClick(btn) {
   }
 
   if (action === 'next-retry') {
+    stopSpeech();
+    ui.isPlayingAudio = false;
+    ui.activeAudioLine = -1;
     ui.retryCursor = Math.min(ui.retryQueue.length - 1, ui.retryCursor + 1);
     renderMain();
     return;
   }
 
   if (action === 'exit-retry') {
+    stopSpeech();
+    ui.isPlayingAudio = false;
+    ui.activeAudioLine = -1;
     ui.retryMode = false;
     renderMain();
   }
@@ -1553,12 +2073,15 @@ function init() {
         e.preventDefault();
         const prevId = ui.currentCardId;
         if (!prevId) return;
+        const beforeRoutine = computeDailyRoutine();
         reviewVocabCard(state, prevId, Number(e.key));
+        const afterRoutine = computeDailyRoutine();
         const { queue } = getDueVocabQueue();
         const nextCandidate = queue.find((w) => w.id !== prevId) || queue[0];
         ui.currentCardId = nextCandidate ? nextCandidate.id : null;
         ui.cardFlipped = false;
         renderMain();
+        notifyRoutineTransition(beforeRoutine, afterRoutine, 'vocab');
         scheduleBackgroundSync();
       }
     }
