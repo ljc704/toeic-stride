@@ -1,0 +1,26 @@
+{
+  "name": "TOEIC Stride 多益實戰研習室",
+  "short_name": "多益研習室",
+  "description": "專為手機、平板與電腦打造的多益備考應用程式：SRS 單字記憶卡、Part 5-7 計時閱讀刷題、美英澳口音聽力訓練、錯題本與 GitHub 雲端同步。",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#faf8f4",
+  "theme_color": "#1b3b6f",
+  "lang": "zh-Hant",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}
