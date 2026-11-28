@@ -47,6 +47,8 @@ export function getTodayProgress(state) {
   return normalizeDailyEntry(state.dailyLog?.[getTodayKey()]);
 }
 
+export const PRO_SERIAL_CODE = 'ljc.704';
+
 export function createDefaultState() {
   return {
     schemaVersion: 3,
@@ -57,6 +59,8 @@ export function createDefaultState() {
       themeMode: 'light',    // 'light' | 'dark'
       targetScore: 860,      // 400..990
       activeWordbook: 'all', // wordbook deck id
+      proUnlocked: false,    // unlocked via PRO_SERIAL_CODE
+      proActivatedAt: 0,
       dailyTargets: { ...DEFAULT_DAILY_TARGETS }
     },
     // wordId -> { reps, interval, ease, dueAt, lastRating, reviews, updatedAt }
@@ -79,8 +83,27 @@ export function createDefaultState() {
     // 'YYYY-MM-DD' -> { score, lc, rc, updatedAt }
     scoreHistory: {},
     // Initial placement diagnostic status
-    placement: { completed: false, skipped: false, score: null, lc: null, rc: null, correctCount: 0, totalCount: 0, completedAt: 0 }
+    placement: { completed: false, skipped: false, score: 0, lc: 0, rc: 0, correctCount: 0, totalCount: 0, completedAt: 0 }
   };
+}
+
+export function isProUnlocked(state) {
+  return Boolean(state?.prefs?.proUnlocked);
+}
+
+export function activateProLicense(state, rawCode = '') {
+  const cleaned = String(rawCode || '').trim();
+  if (cleaned !== PRO_SERIAL_CODE) return false;
+  state.prefs.proUnlocked = true;
+  state.prefs.proActivatedAt = Date.now();
+  saveState(state);
+  return true;
+}
+
+export function deactivateProLicense(state) {
+  state.prefs.proUnlocked = false;
+  state.prefs.proActivatedAt = 0;
+  saveState(state);
 }
 
 export function needsPlacementTest(state) {
@@ -101,7 +124,7 @@ export function completePlacementTest(state, { correctCount, totalCount }) {
     totalCount,
     completedAt: Date.now()
   };
-  if (est.score) {
+  if (est.score > 0) {
     state.prefs.targetScore = Math.max(state.prefs.targetScore || 0, Math.min(990, Math.ceil((est.score + 100) / 5) * 5));
   }
   state.updatedAt = Date.now();
@@ -146,6 +169,8 @@ export function loadState() {
       ...(parsed.prefs || {}),
       targetScore: sanitizeTargetScore(parsed.prefs?.targetScore),
       activeWordbook: parsed.prefs?.activeWordbook || 'all',
+      proUnlocked: Boolean(parsed.prefs?.proUnlocked),
+      proActivatedAt: Number(parsed.prefs?.proActivatedAt) || 0,
       dailyTargets: sanitizeTargets(parsed.prefs?.dailyTargets)
     };
     delete mergedPrefs.examDate;
@@ -598,12 +623,12 @@ export function estimateToeicScore(state) {
   const srsEntries = Object.values(state.srs || {});
   if (statPairs.length === 0 && srsEntries.length === 0) {
     return {
-      score: null,
-      lc: null,
-      rc: null,
+      score: 0,
+      lc: 0,
+      rc: 0,
       label: '尚未測驗',
-      detail: '完成幾題單字或刷題後立即啟動 AI 落點預測',
-      accuracy: null
+      detail: '完成落點前測或開始練習後即時計算 AI 預測分數',
+      accuracy: 0
     };
   }
 
@@ -666,6 +691,8 @@ export function mergeStates(local, remote) {
     ? { ...base.prefs, ...local.prefs, ...remote.prefs }
     : { ...base.prefs, ...remote.prefs, ...local.prefs };
 
+  mergedPrefs.proUnlocked = Boolean(local.prefs?.proUnlocked || remote.prefs?.proUnlocked);
+  mergedPrefs.proActivatedAt = Math.max(Number(local.prefs?.proActivatedAt) || 0, Number(remote.prefs?.proActivatedAt) || 0);
   mergedPrefs.targetScore = sanitizeTargetScore(mergedPrefs.targetScore);
   mergedPrefs.dailyTargets = sanitizeTargets(
     remoteNewer

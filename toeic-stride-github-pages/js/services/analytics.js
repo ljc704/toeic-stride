@@ -33,7 +33,7 @@ export function computeFullDiagnostics(state, { vocabList, questionIndex }) {
     const attempted = pool.filter((q) => stats[q.id]);
     if (!attempted.length) {
       return {
-        pct: fallbackBase,
+        pct: 0,
         attempted: 0,
         total: pool.length,
         acc: null
@@ -63,7 +63,7 @@ export function computeFullDiagnostics(state, { vocabList, questionIndex }) {
   const masteredWords = srsValues.filter((w) => w.interval >= 3).length;
   const learningWords = srsValues.filter((w) => w.interval > 0 && w.interval < 3).length;
   const vocabPct = srsValues.length === 0
-    ? 45
+    ? 0
     : Math.min(99, Math.max(25, Math.round(35 + ((masteredWords + learningWords * 0.5) / Math.max(1, Math.min(vocabList.length, 400))) * 68)));
 
   // Pace efficiency dimension
@@ -86,7 +86,7 @@ export function computeFullDiagnostics(state, { vocabList, questionIndex }) {
 
   const onPaceCount = timedAttempts.filter((x) => !x.overPace).length;
   const pacePct = timedAttempts.length === 0
-    ? 50
+    ? 0
     : Math.max(20, Math.min(99, Math.round((onPaceCount / timedAttempts.length) * 100)));
 
   const overPaceItems = timedAttempts
@@ -159,7 +159,7 @@ export function computeFullDiagnostics(state, { vocabList, questionIndex }) {
 
   const totalAttemptedQ = Object.keys(stats).length;
   const coachHeadline = totalAttemptedQ === 0 && srsValues.length === 0
-    ? 'AI 教練待命中：完成首輪 5 題特訓即可解鎖精準落點與弱點雷達'
+    ? 'AI 預測目前為 0 分：完成落點前測或開始練習後即時計算預測分數与弱點'.replace('与', '與')
     : `優先提分關鍵：補強「${topWeak[0].label}」與「${topWeak[1].label}」可最快拉近 ${targetScore} 分目標`;
 
   return {
@@ -205,8 +205,9 @@ export function renderScoreGaugeSvg({ score, targetScore = 860 }) {
     return `M ${p1.x} ${p1.y} A ${r} ${r} 0 ${largeArc} 1 ${p2.x} ${p2.y}`;
   };
 
-  const normScore = (s) => Math.max(0, Math.min(1, ((s || 400) - 300) / (990 - 300)));
-  const currentRatio = score ? normScore(score) : 0.14;
+  const numericScore = Number(score) || 0;
+  const normScore = (s) => (s <= 0 ? 0 : Math.max(0.04, Math.min(1, (s - 300) / (990 - 300))));
+  const currentRatio = normScore(numericScore);
   const targetRatio = normScore(targetScore);
 
   const trackPath = describeArc(startDeg, startDeg + sweepDeg);
@@ -218,7 +219,7 @@ export function renderScoreGaugeSvg({ score, targetScore = 860 }) {
   const tOuter = toXY(targetDeg, r + 9);
 
   return `
-    <svg viewBox="0 0 220 176" class="score-gauge-svg" role="img" aria-label="預估多益分數儀表 ${score || '尚未測驗'} 分，目標 ${targetScore} 分">
+    <svg viewBox="0 0 220 176" class="score-gauge-svg" role="img" aria-label="預估多益分數儀表 ${numericScore} 分，目標 ${targetScore} 分">
       <defs>
         <linearGradient id="gaugeArcGrad" x1="0%" y1="100%" x2="100%" y2="0%">
           <stop offset="0%" stop-color="#38bdf8" />
@@ -227,10 +228,10 @@ export function renderScoreGaugeSvg({ score, targetScore = 860 }) {
         </linearGradient>
       </defs>
       <path d="${trackPath}" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="12" stroke-linecap="round" />
-      <path d="${progressPath}" fill="none" stroke="url(#gaugeArcGrad)" stroke-width="12" stroke-linecap="round" />
+      ${numericScore > 0 ? `<path d="${progressPath}" fill="none" stroke="url(#gaugeArcGrad)" stroke-width="12" stroke-linecap="round" />` : ''}
       <line x1="${tInner.x}" y1="${tInner.y}" x2="${tOuter.x}" y2="${tOuter.y}" stroke="#f5b942" stroke-width="3" stroke-linecap="round" />
       <text x="${cx}" y="${cy - 18}" text-anchor="middle" fill="rgba(255,255,255,0.68)" font-size="11" font-weight="600">AI 預估多益總分</text>
-      <text x="${cx}" y="${cy + 16}" text-anchor="middle" fill="#ffffff" font-family="JetBrains Mono, monospace" font-size="${score ? '36' : '24'}" font-weight="700">${score ? score : '待測驗'}</text>
+      <text x="${cx}" y="${cy + 16}" text-anchor="middle" fill="#ffffff" font-family="JetBrains Mono, monospace" font-size="36" font-weight="700">${numericScore}</text>
       <text x="${cx}" y="${cy + 36}" text-anchor="middle" fill="rgba(255,255,255,0.62)" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">/ 990 · 目標 ${targetScore}</text>
     </svg>
   `;

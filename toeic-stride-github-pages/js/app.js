@@ -29,7 +29,10 @@ import {
   ROUTINE_PRESETS,
   needsPlacementTest,
   completePlacementTest,
-  skipPlacementTest
+  skipPlacementTest,
+  isProUnlocked,
+  activateProLicense,
+  deactivateProLicense
 } from './services/storage.js';
 import {
   loadSyncConfig,
@@ -96,6 +99,11 @@ const ui = {
   },
   resetConfirming: false,
   resetBusy: false,
+
+  // PRO Serial Activation Modal UI
+  proSerialInput: '',
+  proError: '',
+  proTriggerFeature: '',
 
   // Initial Placement Diagnostic UI
   glossaryLimit: 48,
@@ -213,6 +221,10 @@ function svgIcon(name, size = 14) {
       return `<svg ${attrs}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
     case 'trash':
       return `<svg ${attrs}><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`;
+    case 'lock':
+      return `<svg ${attrs}><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
+    case 'shield-check':
+      return `<svg ${attrs}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`;
     default:
       return '';
   }
@@ -330,6 +342,7 @@ function scheduleBackgroundSync() {
       const res = await syncWithCloud(state, syncCfg);
       state = res.state;
       syncCfg = loadSyncConfig();
+      updateProHeaderBadge();
       updateSyncStatusBadge();
       updateCheckInHeaderBadge();
     } catch (e) {
@@ -1098,6 +1111,175 @@ function resetRuntimeSessionState() {
   ui.shadowResults = {};
 }
 
+function proPillHtml() {
+  return isProUnlocked(state) ? '' : `<span class="pro-lock-pill">PRO</span>`;
+}
+
+function updateProHeaderBadge() {
+  const unlocked = isProUnlocked(state);
+  const chip = document.getElementById('brand-pro-chip');
+  const sub = document.getElementById('brand-pro-subtitle');
+  const btn = document.getElementById('btn-open-pro');
+  const iconEl = document.getElementById('header-pro-icon');
+  const textEl = document.getElementById('header-pro-text');
+
+  if (chip) {
+    chip.textContent = unlocked ? 'PRO' : 'STD';
+    chip.classList.toggle('is-locked', !unlocked);
+  }
+  if (sub) {
+    sub.textContent = unlocked
+      ? 'AI 多益旗艦研習系統 · PRO 已啟用'
+      : 'AI 多益實戰研習系統 · 標準版';
+  }
+  if (btn) {
+    btn.classList.toggle('is-unlocked', unlocked);
+  }
+  if (iconEl) {
+    iconEl.innerHTML = svgIcon(unlocked ? 'shield-check' : 'lock', 14);
+  }
+  if (textEl) {
+    textEl.textContent = unlocked ? 'PRO 已啟用' : '啟用 PRO';
+  }
+}
+
+function openProModal(featureName = '') {
+  const modal = document.getElementById('pro-modal');
+  if (!modal) return;
+  ui.proTriggerFeature = featureName || '';
+  ui.proError = '';
+  ui.proSerialInput = '';
+  renderProModalContent();
+  modal.hidden = false;
+  requestAnimationFrame(() => {
+    document.getElementById('pro-serial-input')?.focus();
+  });
+}
+
+function requirePro(featureName = '') {
+  if (isProUnlocked(state)) return true;
+  openProModal(featureName);
+  return false;
+}
+
+function submitProSerialInput() {
+  const inputEl = document.getElementById('pro-serial-input');
+  const val = inputEl ? inputEl.value : ui.proSerialInput;
+  ui.proSerialInput = val;
+  if (activateProLicense(state, val)) {
+    ui.proError = '';
+    const modal = document.getElementById('pro-modal');
+    if (modal) modal.hidden = true;
+    updateProHeaderBadge();
+    renderMain();
+    showToast('PRO 旗艦功能已成功啟用');
+    scheduleBackgroundSync();
+  } else {
+    ui.proError = '序號驗證失敗，請確認輸入的授權序號是否正確。';
+    renderProModalContent();
+    requestAnimationFrame(() => {
+      const nextInput = document.getElementById('pro-serial-input');
+      nextInput?.focus();
+      nextInput?.select();
+    });
+  }
+}
+
+function renderProModalContent() {
+  const container = document.getElementById('pro-modal-content');
+  if (!container) return;
+  const unlocked = isProUnlocked(state);
+  const activatedDate = state.prefs?.proActivatedAt
+    ? new Date(state.prefs.proActivatedAt).toLocaleString('zh-TW')
+    : '';
+
+  container.innerHTML = `
+    <div class="modal-header">
+      <div>
+        <h2 id="pro-modal-title" class="modal-title">${unlocked ? 'TOEIC Stride PRO 授權狀態' : '啟用 TOEIC Stride PRO 旗艦版'}</h2>
+        <p style="margin:0.18rem 0 0; font-size:0.8rem; color:var(--text-secondary);">
+          ${unlocked ? '此裝置已解鎖全部進階訓練與 AI 診斷功能' : '輸入專屬授權序號，立即解鎖全部進階實戰與 AI 診斷功能'}
+        </p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="close-pro-modal">關閉</button>
+    </div>
+
+    ${!unlocked && ui.proTriggerFeature ? `
+      <div class="sync-status-banner" style="margin-bottom:0.85rem; border-color:hsla(38, 82%, 44%, 0.45); background:var(--gold-soft); color:var(--gold-text);">
+        <div class="sync-status-main" style="display:flex; align-items:center; gap:0.4rem;">
+          ${svgIcon('lock', 14)}
+          <span>「<strong>${esc(ui.proTriggerFeature)}</strong>」為 PRO 專屬功能，請先輸入序號啟用。</span>
+        </div>
+      </div>
+    ` : ''}
+
+    <div class="pro-feature-grid">
+      <div class="pro-feature-item">
+        <strong>AI 弱點雷達與 5 題補強特訓</strong>
+        <span>七大題型能力雷達圖、分數成長曲線與一鍵智慧推題。</span>
+      </div>
+      <div class="pro-feature-item">
+        <strong>單字 10 秒快刷 ＆ 多口音聽音辨字</strong>
+        <span>限時反應訓練、聽音拼寫檢核與批次匯入自訂生字。</span>
+      </div>
+      <div class="pro-feature-item">
+        <strong>PRO 單句循環精聽 ＆ 口說跟讀評測</strong>
+        <span>關鍵字挖空、全盲聽遮罩、單句無限循環與麥克風發音比對。</span>
+      </div>
+      <div class="pro-feature-item">
+        <strong>整回計時模考 ＆ 超時拖慢題特訓</strong>
+        <span>模擬考統一交卷批改、超時題自動歸檔與限時提速重練。</span>
+      </div>
+    </div>
+
+    ${unlocked ? `
+      <div class="sync-status-banner is-connected" style="margin-bottom:0.9rem;">
+        <div class="sync-status-main" style="display:flex; align-items:center; gap:0.45rem;">
+          ${svgIcon('shield-check', 16)}
+          <span>PRO 授權已生效${activatedDate ? `（啟用時間：${esc(activatedDate)}）` : ''}</span>
+        </div>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+        <button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="deactivate-pro-license">取消此裝置 PRO 授權</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="close-pro-modal">開始使用 PRO 功能</button>
+      </div>
+    ` : `
+      <div class="wizard-step-box" style="margin-bottom:0;">
+        <label for="pro-serial-input" style="display:block; font-size:0.84rem; font-weight:700; margin-bottom:0.45rem;">
+          請輸入 PRO 授權序號
+        </label>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          <input
+            id="pro-serial-input"
+            type="text"
+            class="text-input"
+            style="flex:1; min-width:180px; font-family:var(--font-mono);"
+            placeholder="請輸入序號以啟用 PRO…"
+            value="${esc(ui.proSerialInput)}"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+          <button id="btn-submit-pro-serial" type="button" class="btn btn-primary" data-action="submit-pro-serial">
+            驗證並啟用
+          </button>
+        </div>
+        ${ui.proError ? `
+          <p style="margin:0.5rem 0 0; font-size:0.8rem; font-weight:600; color:var(--danger);">${esc(ui.proError)}</p>
+        ` : ''}
+      </div>
+    `}
+  `;
+
+  const inputEl = document.getElementById('pro-serial-input');
+  inputEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitProSerialInput();
+    }
+  });
+}
+
 function openResetModal() {
   const modal = document.getElementById('reset-modal');
   if (!modal) return;
@@ -1319,8 +1501,8 @@ function renderPlacementView() {
             ${renderScoreGaugeSvg({ score: est.score, targetScore: target })}
           </div>
           <div class="placement-split">
-            <div class="hero-subscore-pill"><span class="hero-subscore-label">LISTENING</span><span class="hero-subscore-val">${est.lc ?? '—'}</span></div>
-            <div class="hero-subscore-pill"><span class="hero-subscore-label">READING</span><span class="hero-subscore-val">${est.rc ?? '—'}</span></div>
+            <div class="hero-subscore-pill"><span class="hero-subscore-label">LISTENING</span><span class="hero-subscore-val">${est.lc ?? 0}</span></div>
+            <div class="hero-subscore-pill"><span class="hero-subscore-label">READING</span><span class="hero-subscore-val">${est.rc ?? 0}</span></div>
           </div>
           <p class="page-subheading" style="text-align:center;">
             答對 ${correctCount} / ${total} 題（聽力 ${lOk}/${lq.length}、閱讀 ${rOk}/${rq.length}）· ${esc(est.label)}<br>
@@ -1420,7 +1602,8 @@ function renderHomeView() {
   const diag = computeFullDiagnostics(state, { vocabList: allVocab, questionIndex: QUESTION_INDEX });
 
   const targetScore = state.prefs.targetScore || 860;
-  const scoreGap = diag.est.score ? targetScore - diag.est.score : null;
+  const currentScoreVal = Number(diag.est.score) || 0;
+  const scoreGap = targetScore - currentScoreVal;
   const targetScoreOptions = [
     { value: '550', label: '550 分', badge: '基礎門檻' },
     { value: '650', label: '650 分', badge: '商務實務' },
@@ -1462,15 +1645,15 @@ function renderHomeView() {
             <div class="hero-split-scores">
               <div class="hero-subscore-pill">
                 <span class="hero-subscore-label">LISTENING</span>
-                <span class="hero-subscore-val">${diag.est.lc ? `${diag.est.lc}` : '—'}</span>
+                <span class="hero-subscore-val">${diag.est.lc ?? 0}</span>
               </div>
               <div class="hero-subscore-pill">
                 <span class="hero-subscore-label">READING</span>
-                <span class="hero-subscore-val">${diag.est.rc ? `${diag.est.rc}` : '—'}</span>
+                <span class="hero-subscore-val">${diag.est.rc ?? 0}</span>
               </div>
               <span class="hero-countdown-badge">
-                ${scoreGap === null
-                  ? esc(diag.est.label)
+                ${currentScoreVal === 0
+                  ? `尚未測驗 · 距目標 ${targetScore} 分`
                   : scoreGap > 0
                     ? `距目標尚差 ${scoreGap} 分`
                     : `已超越目標 +${Math.abs(scoreGap)} 分`}
@@ -1503,10 +1686,10 @@ function renderHomeView() {
           </div>
           <div class="hero-coach-actions">
             <button id="btn-hero-ai-drill" class="btn btn-gold btn-sm" data-action="start-ai-drill">
-              ${svgIcon('bolt', 14)} 啟動 AI 弱點補強特訓 (5 題)
+              ${svgIcon(isProUnlocked(state) ? 'bolt' : 'lock', 14)} 啟動 AI 弱點補強特訓 (5 題)${proPillHtml()}
             </button>
             <button class="btn btn-hero-ghost btn-sm" data-action="go-route" data-route="analytics">
-              七大能力雷達與曲線
+              七大能力雷達與曲線${proPillHtml()}
             </button>
           </div>
         </div>
@@ -1685,9 +1868,9 @@ function renderHomeView() {
           </span>
           <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
             <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="books">主題單字書櫃</button>
-            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="speed">單字四選一快刷</button>
-            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="audio">聽音辨字測驗</button>
-            <button class="btn btn-secondary btn-sm" data-action="open-overpace">超時拖慢題</button>
+            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="speed">單字四選一快刷${proPillHtml()}</button>
+            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="audio">聽音辨字測驗${proPillHtml()}</button>
+            <button class="btn btn-secondary btn-sm" data-action="open-overpace">超時拖慢題${proPillHtml()}</button>
             <button class="btn btn-ghost btn-sm" data-action="open-placement-intro">重新測驗預估分數</button>
             <button class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="open-reset-modal">${svgIcon('trash', 13)} 清除資料</button>
           </div>
@@ -1851,13 +2034,13 @@ function renderVocabView() {
         </p>
       </div>
       <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
-        <button class="btn btn-primary btn-sm" data-action="open-custom-word-modal">${svgIcon('plus', 14)} 新增自訂生字</button>
+        <button class="btn btn-primary btn-sm" data-action="open-custom-word-modal">${svgIcon('plus', 14)} 新增自訂生字${proPillHtml()}</button>
         <div class="segmented-tabs" role="tablist">
           <button id="tab-vocab-books" class="seg-btn ${ui.vocabMode === 'books' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="books">主題單字書</button>
           <button id="tab-vocab-glossary" class="seg-btn ${ui.vocabMode === 'glossary' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="glossary">完整單字庫</button>
           <button id="tab-vocab-srs" class="seg-btn ${ui.vocabMode === 'srs' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="srs">SRS 記憶卡</button>
-          <button id="tab-vocab-speed" class="seg-btn ${ui.vocabMode === 'speed' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="speed">限時快刷</button>
-          <button id="tab-vocab-audio" class="seg-btn ${ui.vocabMode === 'audio' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="audio">聽音辨字</button>
+          <button id="tab-vocab-speed" class="seg-btn ${ui.vocabMode === 'speed' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="speed">限時快刷${proPillHtml()}</button>
+          <button id="tab-vocab-audio" class="seg-btn ${ui.vocabMode === 'audio' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="audio">聽音辨字${proPillHtml()}</button>
         </div>
       </div>
     </div>
@@ -1903,7 +2086,7 @@ function renderVocabView() {
                     ${isSelected ? '繼續背此冊' : '選此冊背單字'}
                   </button>
                   <button class="btn btn-secondary btn-sm" data-action="study-wordbook" data-book="${book.id}" data-target-mode="speed" ${total === 0 ? 'disabled' : ''}>
-                    快刷此冊
+                    快刷此冊${proPillHtml()}
                   </button>
                 </div>
               </article>
@@ -2378,6 +2561,8 @@ function formatMaskedTranscriptHtml(text, maskMode) {
 }
 
 function renderProTranscriptStudio(set) {
+  const proOk = isProUnlocked(state);
+  const activeMask = proOk ? ui.transcriptMask : 'none';
   return `
     <div class="transcript-box">
       <div class="transcript-studio-header">
@@ -2386,9 +2571,9 @@ function renderProTranscriptStudio(set) {
           <span style="font-size:0.76rem; color:var(--text-muted); margin-left:0.4rem;">支援單句無限循環與語音跟讀吻合度評測</span>
         </div>
         <div class="preset-group" role="group" aria-label="原文遮蔽模式切換">
-          <button class="preset-chip ${ui.transcriptMask === 'none' ? 'active' : ''}" data-action="set-transcript-mask" data-mask="none">完整原文</button>
-          <button class="preset-chip ${ui.transcriptMask === 'cloze' ? 'active' : ''}" data-action="set-transcript-mask" data-mask="cloze">關鍵字挖空</button>
-          <button class="preset-chip ${ui.transcriptMask === 'blind' ? 'active' : ''}" data-action="set-transcript-mask" data-mask="blind">全盲聽跟讀</button>
+          <button class="preset-chip ${activeMask === 'none' ? 'active' : ''}" data-action="set-transcript-mask" data-mask="none">完整原文</button>
+          <button class="preset-chip ${activeMask === 'cloze' ? 'active' : ''}" data-action="set-transcript-mask" data-mask="cloze">關鍵字挖空${proPillHtml()}</button>
+          <button class="preset-chip ${activeMask === 'blind' ? 'active' : ''}" data-action="set-transcript-mask" data-mask="blind">全盲聽跟讀${proPillHtml()}</button>
         </div>
       </div>
 
@@ -2404,7 +2589,7 @@ function renderProTranscriptStudio(set) {
             <div class="transcript-line-main">
               <div class="transcript-line-text">
                 <strong style="color:var(--brand-navy);">${esc(line.speaker)}:</strong>
-                ${formatMaskedTranscriptHtml(line.text, ui.transcriptMask)}
+                ${formatMaskedTranscriptHtml(line.text, activeMask)}
               </div>
               <div class="transcript-line-actions">
                 <button class="line-ctrl-btn" data-action="play-single-line" data-line-idx="${idx}" title="單句朗讀一次">
@@ -2416,7 +2601,7 @@ function renderProTranscriptStudio(set) {
                   data-line-idx="${idx}"
                   title="單句無限循環播放（再點一次停止）"
                 >
-                  ${isLoopingThis ? `${svgIcon('stop', 11)} 循環 #${ui.loopCycle}` : `${svgIcon('repeat', 12)} 循環`}
+                  ${isLoopingThis ? `${svgIcon('stop', 11)} 循環 #${ui.loopCycle}` : `${svgIcon(proOk ? 'repeat' : 'lock', 12)} 循環${proPillHtml()}`}
                 </button>
                 <button
                   class="line-ctrl-btn ${isRecordingThis ? 'active-rec' : ''}"
@@ -2424,7 +2609,7 @@ function renderProTranscriptStudio(set) {
                   data-line-idx="${idx}"
                   title="使用麥克風跟讀此句並比對發音吻合度"
                 >
-                  ${isRecordingThis ? `${svgIcon('stop', 11)} 完成錄音` : `${svgIcon('mic', 12)} 跟讀`}
+                  ${isRecordingThis ? `${svgIcon('stop', 11)} 完成錄音` : `${svgIcon(proOk ? 'mic' : 'lock', 12)} 跟讀${proPillHtml()}`}
                 </button>
               </div>
             </div>
@@ -2626,7 +2811,7 @@ function renderReadingView() {
               / 金證標準 ${formatSeconds(ui.examMode ? targetTotal : (currentQ.targetSeconds || 25))}
             </span>
             <button class="btn btn-secondary btn-sm" data-action="toggle-exam-mode">
-              ${ui.examMode ? '模式：整回計時模考（點擊切換逐題詳解）' : '模式：逐題配速解析（點擊切換整回計時考）'}
+              ${ui.examMode ? '模式：整回計時模考（點擊切換逐題詳解）' : `模式：逐題配速解析（切換整回計時模考）${proPillHtml()}`}
             </button>
           </div>
           ${!ui.examMode ? `
@@ -2696,7 +2881,7 @@ function renderReadingView() {
             / 金證建議 ${formatSeconds(set.targetSeconds || 180)}
           </span>
           <button class="btn btn-secondary btn-sm" data-action="toggle-exam-mode">
-            ${ui.examMode ? '模式：整組寫完統一對答案' : '模式：逐題即時看詳解'}
+            ${ui.examMode ? '模式：整組寫完統一對答案' : `模式：逐題即時看詳解（切換整組模考）${proPillHtml()}`}
           </button>
         </div>
         <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
@@ -2736,6 +2921,42 @@ function renderReadingView() {
 // VIEW 5: AI 實戰弱點診斷室 (7-Axis Radar + Growth Curve + Heatmap + AI Drill)
 // ==========================================================================
 function renderAnalyticsView() {
+  if (!isProUnlocked(state)) {
+    const est = estimateToeicScore(state);
+    return `
+      <section aria-labelledby="analytics-pro-heading">
+        <div class="surface-card pro-gate-card">
+          <span class="tag tag-gold">PRO 專屬旗艦功能</span>
+          <h1 id="analytics-pro-heading" class="page-heading" style="margin:0;">AI 實戰弱點診斷與七大能力雷達</h1>
+          <p class="page-subheading" style="max-width:540px; margin:0;">
+            目前 AI 預估分數為 <strong>${est.score ?? 0} 分</strong>（LC ${est.lc ?? 0} / RC ${est.rc ?? 0}）。啟用 PRO 序號後，即可解鎖完整七大題型能力雷達圖、每日預測分數成長曲線、實戰配速診斷與一鍵 AI 弱點補強特訓。
+          </p>
+          <div class="pro-feature-grid" style="width:100%; text-align:left; margin:0.4rem 0;">
+            <div class="pro-feature-item">
+              <strong>七大題型能力雷達圖</strong>
+              <span>精準對比目標分數基準線，找出最需優先補強的題型。</span>
+            </div>
+            <div class="pro-feature-item">
+              <strong>AI 弱點補強特訓（5 題）</strong>
+              <span>自動從未熟錯題、超時題與低分題型挑選最高投報率題組。</span>
+            </div>
+            <div class="pro-feature-item">
+              <strong>預測分數成長曲線</strong>
+              <span>追蹤每日練習後的 AI 預估總分變化趨勢。</span>
+            </div>
+            <div class="pro-feature-item">
+              <strong>Time-Pace 作答配速診斷</strong>
+              <span>逐題抓出超出金色證書建議秒數的拖慢題並限時重練。</span>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary" data-action="open-pro-modal" data-feature="AI 實戰弱點診斷室">
+            ${svgIcon('lock', 14)} 輸入序號啟用 PRO 功能
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
   const diag = computeFullDiagnostics(state, { vocabList: getAllVocabList(), questionIndex: QUESTION_INDEX });
   const heatmap = buildStudyHeatmap(state.dailyLog, 28);
 
@@ -2842,9 +3063,9 @@ function renderAnalyticsView() {
           <div class="chart-card-header">
             <div>
               <h2 class="chart-card-title">預測多益分數成長曲線</h2>
-              <p class="chart-card-sub">每次練習自動記錄當日預估總分（LC ${diag.est.lc || '—'} + RC ${diag.est.rc || '—'}）</p>
+              <p class="chart-card-sub">每次練習自動記錄當日預估總分（LC ${diag.est.lc ?? 0} + RC ${diag.est.rc ?? 0}）</p>
             </div>
-            <span class="tag tag-part">${diag.est.score ? `目前 ${diag.est.score} 分` : '尚未測驗'}</span>
+            <span class="tag tag-part">目前 ${diag.est.score ?? 0} 分</span>
           </div>
           ${renderScoreTrendSvg(state.scoreHistory, diag.est.score, diag.targetScore)}
           <div style="margin-top:0.85rem;" class="dim-bar-list">
@@ -2946,7 +3167,7 @@ function renderNotebookView() {
       </div>
       <div class="segmented-tabs" role="tablist">
         <button class="seg-btn ${ui.notebookTab === 'mistakes' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="mistakes">待訂正 (${unresolvedIds.length})</button>
-        <button class="seg-btn ${ui.notebookTab === 'overpace' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="overpace">超時題 (${overPaceIds.length})</button>
+        <button class="seg-btn ${ui.notebookTab === 'overpace' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="overpace">超時題 (${overPaceIds.length})${proPillHtml()}</button>
         <button class="seg-btn ${ui.notebookTab === 'resolved' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="resolved">已學會 (${resolvedIds.length})</button>
         <button class="seg-btn ${ui.notebookTab === 'savedWords' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="savedWords">收藏單字 (${savedWordIds.length})</button>
         <button class="seg-btn ${ui.notebookTab === 'savedQuestions' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="savedQuestions">收藏題目 (${savedQuestionIds.length})</button>
@@ -3320,6 +3541,38 @@ async function handleActionClick(btn) {
   }
 
   // Bespoke Data Clear & Reset Modal Actions
+  // PRO Serial Key Modal Actions
+  if (action === 'open-pro-modal') {
+    openProModal(btn.dataset.feature || '');
+    return;
+  }
+
+  if (action === 'close-pro-modal') {
+    const m = document.getElementById('pro-modal');
+    if (m) m.hidden = true;
+    return;
+  }
+
+  if (action === 'submit-pro-serial') {
+    submitProSerialInput();
+    return;
+  }
+
+  if (action === 'deactivate-pro-license') {
+    deactivateProLicense(state);
+    ui.examMode = false;
+    ui.aiDrillActive = false;
+    ui.transcriptMask = 'none';
+    if (ui.vocabMode === 'speed' || ui.vocabMode === 'audio') ui.vocabMode = 'books';
+    if (ui.notebookTab === 'overpace') ui.notebookTab = 'mistakes';
+    const m = document.getElementById('pro-modal');
+    if (m) m.hidden = true;
+    updateProHeaderBadge();
+    renderMain();
+    showToast('已取消此裝置 PRO 授權');
+    return;
+  }
+
   if (action === 'open-reset-modal') {
     openResetModal();
     return;
@@ -3419,6 +3672,7 @@ async function handleActionClick(btn) {
     ui.placementOpen = false;
     resetPlacementRun();
     applyThemeMode();
+    updateProHeaderBadge();
     updateSyncStatusBadge();
     updateCheckInHeaderBadge();
     updateNavBadges();
@@ -3617,6 +3871,7 @@ async function handleActionClick(btn) {
   }
 
   if (action === 'study-wordbook') {
+    if (btn.dataset.targetMode === 'speed' && !requirePro('單字 10 秒限時快刷')) return;
     stopSpeedQuizTimer();
     stopSpeech();
     state.prefs.activeWordbook = btn.dataset.book || 'all';
@@ -3635,6 +3890,7 @@ async function handleActionClick(btn) {
   }
 
   if (action === 'open-custom-word-modal') {
+    if (!requirePro('新增與批次匯入自訂生字')) return;
     openCustomWordModal();
     return;
   }
@@ -3742,6 +3998,7 @@ async function handleActionClick(btn) {
   }
 
   if (action === 'open-vocab-mode') {
+    if ((btn.dataset.mode === 'speed' || btn.dataset.mode === 'audio') && !requirePro(btn.dataset.mode === 'speed' ? '單字 10 秒限時快刷' : '多口音聽音辨字測驗')) return;
     ui.vocabMode = btn.dataset.mode;
     ui.vocabQuiz = null;
     navigate('vocab');
@@ -3755,6 +4012,7 @@ async function handleActionClick(btn) {
   }
 
   if (action === 'open-overpace') {
+    if (!requirePro('超時拖慢題專項特訓')) return;
     ui.notebookTab = 'overpace';
     ui.retryMode = false;
     navigate('notebook');
@@ -3763,12 +4021,14 @@ async function handleActionClick(btn) {
 
   // AI Smart Drill & Dimension Practice
   if (action === 'start-ai-drill') {
+    if (!requirePro('AI 弱點補強特訓')) return;
     const diag = computeFullDiagnostics(state, { vocabList: getAllVocabList(), questionIndex: QUESTION_INDEX });
     launchQuestionDrillQueue(diag.recommendedDrillIds, 'AI 弱點補強特訓（精選 5 題）');
     return;
   }
 
   if (action === 'start-overpace-drill') {
+    if (!requirePro('超時拖慢題限時提速')) return;
     const ids = getOverPaceQuestionIds();
     launchQuestionDrillQueue(ids.slice(0, 8), '超時拖慢題限時提速特訓');
     return;
@@ -3802,6 +4062,7 @@ async function handleActionClick(btn) {
 
   // Vocabulary Modes & Quiz Actions
   if (action === 'set-vocab-mode') {
+    if ((btn.dataset.mode === 'speed' || btn.dataset.mode === 'audio') && !requirePro(btn.dataset.mode === 'speed' ? '單字 10 秒限時快刷' : '多口音聽音辨字測驗')) return;
     stopSpeedQuizTimer();
     stopSpeech();
     ui.vocabMode = btn.dataset.mode;
@@ -3927,6 +4188,7 @@ async function handleActionClick(btn) {
   }
 
   if (action === 'toggle-exam-mode') {
+    if (!ui.examMode && !requirePro('模擬考整組計時交卷模式')) return;
     ui.examMode = !ui.examMode;
     ui.sessionAnswers = {};
     ui.sessionElapsed = {};
@@ -4061,6 +4323,7 @@ async function handleActionClick(btn) {
   }
 
   if (action === 'set-transcript-mask') {
+    if (btn.dataset.mask !== 'none' && !requirePro('關鍵字挖空與全盲聽遮罩')) return;
     ui.transcriptMask = btn.dataset.mask;
     renderMain();
     return;
@@ -4096,6 +4359,7 @@ async function handleActionClick(btn) {
   }
 
   if (action === 'loop-single-line') {
+    if (!requirePro('PRO 單句無限循環精聽')) return;
     const lineIdx = Number(btn.dataset.lineIdx);
     if (ui.loopingLineIdx === lineIdx) {
       stopAllAudioAndRecorders();
@@ -4132,6 +4396,7 @@ async function handleActionClick(btn) {
   }
 
   if (action === 'shadow-single-line') {
+    if (!requirePro('PRO 口說跟讀吻合度評測')) return;
     const lineIdx = Number(btn.dataset.lineIdx);
     if (ui.isRecordingShadow && ui.shadowingLineIdx === lineIdx) {
       stopShadowingCapture();
@@ -4280,6 +4545,7 @@ async function handleActionClick(btn) {
 
   // Notebook Actions
   if (action === 'set-notebook-tab') {
+    if (btn.dataset.tab === 'overpace' && !requirePro('超時拖慢題診斷清單')) return;
     stopAllAudioAndRecorders();
     ui.notebookTab = btn.dataset.tab;
     ui.retryMode = false;
@@ -4449,6 +4715,7 @@ function setupSyncModal() {
       syncCfg = loadSyncConfig();
       if (gistInput) gistInput.value = res.gistId;
       applyThemeMode();
+      updateProHeaderBadge();
       updateSyncStatusBadge();
       updateCheckInHeaderBadge();
       updateNavBadges();
@@ -4578,6 +4845,7 @@ function setupSyncModal() {
         state = mergeStates(state, imported);
         saveState(state);
         applyThemeMode();
+        updateProHeaderBadge();
         updateCheckInHeaderBadge();
         updateNavBadges();
         renderMain();
@@ -4616,10 +4884,14 @@ function setupSyncModal() {
 // ==========================================================================
 function init() {
   applyThemeMode();
+  updateProHeaderBadge();
   updateSyncStatusBadge();
   updateCheckInHeaderBadge();
   updateNavBadges();
 
+  document.getElementById('btn-open-pro')?.addEventListener('click', () => {
+    openProModal('');
+  });
   document.getElementById('btn-open-checkin')?.addEventListener('click', () => {
     openCheckInModal();
   });
@@ -4647,7 +4919,8 @@ function init() {
     document.getElementById('app-main'),
     document.getElementById('checkin-modal'),
     document.getElementById('custom-word-modal'),
-    document.getElementById('reset-modal')
+    document.getElementById('reset-modal'),
+    document.getElementById('pro-modal')
   ];
   for (const containerEl of delegatedContainers) {
     containerEl?.addEventListener('click', (e) => {
@@ -4689,7 +4962,7 @@ function init() {
         }
         return;
       }
-      for (const modalId of ['checkin-modal', 'custom-word-modal', 'sync-modal', 'reset-modal']) {
+      for (const modalId of ['checkin-modal', 'custom-word-modal', 'sync-modal', 'reset-modal', 'pro-modal']) {
         const m = document.getElementById(modalId);
         if (m && !m.hidden) m.hidden = true;
       }
