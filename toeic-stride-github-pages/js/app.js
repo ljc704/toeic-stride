@@ -1,4 +1,4 @@
-import { VOCAB_LIST, THEMES, LEVELS } from './data/vocab.js';
+import { VOCAB_LIST, THEMES, WORDBOOKS } from './data/vocab.js';
 import { PART5_QUESTIONS, PART6_PASSAGES, PART7_PASSAGES } from './data/reading.js';
 import { LISTENING_SETS } from './data/listening.js';
 import {
@@ -10,10 +10,16 @@ import {
   toggleBookmark,
   isBookmarked,
   saveNote,
+  addCustomWord,
+  batchImportCustomWords,
+  deleteCustomWord,
   calculateStreak,
+  getCheckInSummary,
+  performDailyCheckIn,
   estimateToeicScore,
   mergeStates,
   exportStateAsJson,
+  getTodayKey,
   getTodayProgress,
   updateDailyTarget,
   applyRoutinePreset,
@@ -61,27 +67,36 @@ for (const set of LISTENING_SETS) {
   }
 }
 
-const VOCAB_INDEX = new Map(VOCAB_LIST.map((v) => [v.id, v]));
+const STATIC_VOCAB_MAP = new Map(VOCAB_LIST.map((v) => [v.id, v]));
 
 // Application Runtime State
 let state = loadState();
 let syncCfg = loadSyncConfig();
 let userAudioPlayer = null;
+const nowInit = new Date();
 
 const ui = {
   route: 'home',                // 'home' | 'vocab' | 'listening' | 'reading' | 'analytics' | 'notebook'
 
-  // Vocab UI (SRS + Speed 4-Choice + Audio Dictation + Glossary)
-  vocabMode: 'srs',             // 'srs' | 'speed' | 'audio' | 'glossary'
+  // Vocab Bank & Training UI ('books' | 'glossary' | 'srs' | 'speed' | 'audio')
+  vocabMode: 'books',
   vocabSearch: '',
   vocabFilter: 'all',           // 'all' | 'unseen' | 'learning' | 'mastered' | 'saved'
+  vocabPosFilter: 'all',        // 'all' | 'n.' | 'v.' | 'adj.' | 'adv.'
+  customWordTab: 'single',      // 'single' | 'batch'
   currentCardId: null,
   cardFlipped: false,
-  vocabQuiz: null,              // { wordId, options: [{id, word, meaning, pos}], chosenIdx, timedOut, elapsedMs, spellMode, spellInput, spellSubmitted }
+  vocabQuiz: null,
   vocabCombo: 0,
   speedTimerHandle: null,
   speedDeadlineTs: 0,
   speedStartTs: 0,
+
+  // Daily Check-in Modal UI
+  checkInCalYear: nowInit.getFullYear(),
+  checkInCalMonth: nowInit.getMonth(), // 0-indexed
+  checkInMood: '🔥 狀態絕佳',
+  checkInNote: '',
 
   // Reading UI
   readingPart: 'part5',         // 'part5' | 'part6' | 'part7'
@@ -159,6 +174,21 @@ function updateSyncStatusBadge() {
   if (label) label.textContent = connected ? '雲端已連結' : '雲端同步';
 }
 
+function updateCheckInHeaderBadge() {
+  const btn = document.getElementById('btn-open-checkin');
+  const iconEl = document.getElementById('header-checkin-icon');
+  const textEl = document.getElementById('header-checkin-text');
+  if (!btn) return;
+  const summary = getCheckInSummary(state);
+  btn.classList.toggle('checked-today', summary.checkedInToday);
+  if (iconEl) iconEl.textContent = summary.checkedInToday ? '✓' : '🔥';
+  if (textEl) {
+    textEl.textContent = summary.checkedInToday
+      ? `已打卡 · ${summary.checkInStreak}天`
+      : (summary.checkInStreak > 0 ? `打卡 (${summary.checkInStreak}天)` : '每日打卡');
+  }
+}
+
 let autoSyncTimeout = null;
 function scheduleBackgroundSync() {
   if (!syncCfg.token || !syncCfg.autoSync) return;
@@ -169,28 +199,52 @@ function scheduleBackgroundSync() {
       state = res.state;
       syncCfg = loadSyncConfig();
       updateSyncStatusBadge();
+      updateCheckInHeaderBadge();
     } catch (e) {
       console.warn('Background sync skipped:', e.message);
     }
   }, 4000);
 }
 
-// Filter helpers
-function matchesFilter(item) {
-  const lv = state.prefs.level;
-  const th = state.prefs.theme;
-  if (lv !== 'all' && item.level !== lv) return false;
-  if (th !== 'all' && item.theme !== th) return false;
-  return true;
+// Dynamic Vocabulary Bank Helpers (Built-in 120 ETS Words + User Custom Words)
+function getCustomVocabList() {
+  return Object.values(state.customWords || {})
+    .filter((w) => w && !w.deleted)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
 
-function getFilteredVocab() {
-  return VOCAB_LIST.filter(matchesFilter);
+function getAllVocabList() {
+  return [...getCustomVocabList(), ...VOCAB_LIST];
 }
 
-function getDueVocabQueue() {
+function getVocabById(id) {
+  if (!id) return null;
+  const custom = state.customWords?.[id];
+  if (custom && !custom.deleted) return custom;
+  return STATIC_VOCAB_MAP.get(id) || null;
+}
+
+function getWordsForBook(bookId = 'all') {
+  const all = getAllVocabList();
+  if (!bookId || bookId === 'all') return all;
+  if (bookId === 'foundation' || bookId === 'gold') {
+    return all.filter((w) => w.level === bookId);
+  }
+  if (bookId === 'custom_saved') {
+    return all.filter((w) => w.custom || isBookmarked(state.savedWords, w.id));
+  }
+  return all.filter((w) => w.theme === bookId);
+}
+
+function getActiveWordbookPool() {
+  const bookId = state.prefs.activeWordbook || 'all';
+  const list = getWordsForBook(bookId);
+  return list.length > 0 ? list : getAllVocabList();
+}
+
+function getDueVocabQueue(customPool = null) {
   const now = Date.now();
-  const pool = getFilteredVocab();
+  const pool = customPool || getActiveWordbookPool();
   const due = [];
   const unseen = [];
   const upcoming = [];
@@ -517,7 +571,9 @@ function computeDailyRoutine() {
 
 function goToRoutineStep(stepKey) {
   if (stepKey === 'vocab') {
-    if (ui.vocabMode === 'glossary') ui.vocabMode = 'srs';
+    if (ui.vocabMode === 'books' || ui.vocabMode === 'glossary') {
+      ui.vocabMode = 'srs';
+    }
     navigate('vocab');
     return;
   }
@@ -553,7 +609,7 @@ function notifyRoutineTransition(beforeRoutine, afterRoutine, stepKey) {
   if (!beforeStep || !afterStep) return;
 
   if (!beforeRoutine.allDone && afterRoutine.allDone) {
-    showToast('🏆 太強了！今日四個多益學習步驟已全數達標！');
+    showToast('🏆 太強了！今日四個多益學習步驟已全數達標！快去蓋章完成今日打卡吧！');
     return;
   }
 
@@ -568,16 +624,20 @@ function notifyRoutineTransition(beforeRoutine, afterRoutine, stepKey) {
 function renderRoutineStrip(viewingKey) {
   const routine = computeDailyRoutine();
   const thisStep = routine.steps.find((s) => s.key === viewingKey);
+  const checkSummary = getCheckInSummary(state);
 
   let handoffHtml = '';
   if (thisStep && thisStep.done && !thisStep.skipped) {
     if (routine.allDone) {
       handoffHtml = `
         <div class="routine-handoff-bar" id="routine-handoff-banner">
-          <span>🏆 今日四步驟已全數通關！您可繼續自由特訓或查看 AI 診斷雷達。</span>
+          <span>🏆 今日四步驟已全數通關！${checkSummary.checkedInToday ? '今日已完成打卡蓋章！' : '立即蓋章完成今日學習打卡吧！'}</span>
           <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
-            <button class="btn btn-secondary btn-sm" data-action="go-route" data-route="analytics">查看 AI 診斷</button>
-            <button class="btn btn-primary btn-sm" data-action="go-route" data-route="home">返回今日計畫 →</button>
+            ${!checkSummary.checkedInToday ? `
+              <button class="btn btn-primary btn-sm" data-action="open-checkin-modal">🔥 立即完成今日打卡</button>
+            ` : `
+              <button class="btn btn-primary btn-sm" data-action="go-route" data-route="home">返回今日計畫 →</button>
+            `}
           </div>
         </div>
       `;
@@ -621,16 +681,246 @@ function renderRoutineStrip(viewingKey) {
 }
 
 // ==========================================================================
-// VIEW 1: 今日學習總覽 (Flagship Home Hero + Daily 4-Step Guided Routine)
+// Daily Check-in Modal & Custom Word Modal Renderers
+// ==========================================================================
+function openCheckInModal() {
+  const modal = document.getElementById('checkin-modal');
+  if (!modal) return;
+  const summary = getCheckInSummary(state);
+  if (summary.todayRecord) {
+    ui.checkInMood = summary.todayRecord.mood || '🔥 狀態絕佳';
+    ui.checkInNote = summary.todayRecord.note || '';
+  }
+  renderCheckInModalContent();
+  modal.hidden = false;
+}
+
+function renderCheckInModalContent() {
+  const container = document.getElementById('checkin-modal-content');
+  if (!container) return;
+
+  const summary = getCheckInSummary(state);
+  const todayProg = getTodayProgress(state);
+  const est = estimateToeicScore(state);
+  const todayKey = getTodayKey();
+  const moods = ['🔥 狀態絕佳', '💪 穩紮穩打', '🚇 通勤零碎學', '🌙 睡前衝刺'];
+
+  // Build Calendar Grid for ui.checkInCalYear / ui.checkInCalMonth
+  const year = ui.checkInCalYear;
+  const month = ui.checkInCalMonth;
+  const firstDay = new Date(year, month, 1).getDay(); // 0 = Sun
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const todayDateObj = new Date(`${todayKey}T00:00:00`);
+
+  const calCells = [];
+  for (let i = 0; i < firstDay; i++) {
+    calCells.push(`<div class="cal-day empty"></div>`);
+  }
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const mStr = String(month + 1).padStart(2, '0');
+    const dStr = String(d).padStart(2, '0');
+    const key = `${year}-${mStr}-${dStr}`;
+    const rec = state.checkIns?.[key];
+    const isChecked = Boolean(rec?.checkedIn);
+    const isToday = key === todayKey;
+
+    const cellDate = new Date(`${key}T00:00:00`);
+    const diffDays = Math.round((todayDateObj.getTime() - cellDate.getTime()) / (24 * 60 * 60 * 1000));
+    const canMakeup = !isChecked && diffDays >= 1 && diffDays <= 7 && summary.makeupCardsLeft > 0;
+
+    if (canMakeup) {
+      calCells.push(`
+        <button
+          type="button"
+          class="cal-day can-makeup"
+          data-action="makeup-checkin"
+          data-date="${key}"
+          title="點擊使用 1 張補簽卡補打卡 (${key})"
+        >
+          <span>${d}</span>
+          <span class="cal-stamp-mark">補簽</span>
+        </button>
+      `);
+    } else {
+      const tip = isChecked
+        ? `${key} 已打卡 · ${rec.mood || ''}${rec.note ? `「${rec.note}」` : ''}`
+        : key;
+      calCells.push(`
+        <div class="cal-day ${isChecked ? 'is-checked' : ''} ${isToday ? 'is-today' : ''}" title="${esc(tip)}">
+          <span>${d}</span>
+          <span class="cal-stamp-mark">${isChecked ? (rec.isMakeup ? '🃏' : '✓') : (isToday ? '今日' : '')}</span>
+        </div>
+      `);
+    }
+  }
+
+  container.innerHTML = `
+    <div class="modal-header">
+      <div>
+        <h2 id="checkin-modal-title" class="modal-title">🔥 每日學習打卡與連勝月曆</h2>
+        <p style="margin:0.15rem 0 0; font-size:0.8rem; color:var(--text-secondary);">
+          目前已連續打卡 <strong>${summary.checkInStreak}</strong> 天 · 累積總打卡 <strong>${summary.totalCheckIns}</strong> 天 · 可用補簽卡 <strong>${summary.makeupCardsLeft}</strong> 張
+        </p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="close-checkin-modal">✕ 關閉</button>
+    </div>
+
+    <div class="checkin-stamp-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+        <span style="font-size:0.78rem; font-weight:700; color:#fcd34d;">📅 ${todayKey} · 今日學習戰報卡</span>
+        <span style="font-family:var(--font-mono); font-size:0.78rem; color:rgba(255,255,255,0.8);">
+          單字 ${todayProg.wordsReviewed} · 刷題 ${todayProg.questionsAnswered} · 預估 ${est.score ? `${est.score}分` : '待測'}
+        </span>
+      </div>
+
+      <div class="mood-selector" role="group" aria-label="選擇今日打卡心情">
+        ${moods.map((m) => `
+          <button type="button" class="mood-chip ${ui.checkInMood === m ? 'active' : ''}" data-action="set-checkin-mood" data-mood="${esc(m)}">${esc(m)}</button>
+        `).join('')}
+      </div>
+
+      <div style="display:flex; gap:0.5rem; margin-top:0.5rem; flex-wrap:wrap;">
+        <input
+          id="checkin-note-input"
+          type="text"
+          class="text-input"
+          style="flex:1; min-width:180px; background:rgba(255,255,255,0.95); color:#0f172a;"
+          placeholder="寫下一句今日打卡心得或目標宣言（選填）…"
+          value="${esc(ui.checkInNote)}"
+        />
+      </div>
+
+      <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.75rem;">
+        <button id="btn-confirm-checkin" type="button" class="btn btn-gold" data-action="submit-daily-checkin" style="flex:1;">
+          ${summary.checkedInToday ? '✓ 更新今日打卡心情與小記' : '✨ 蓋章完成今日學習打卡！'}
+        </button>
+        <button type="button" class="btn btn-hero-ghost btn-sm" data-action="copy-checkin-share">
+          📋 複製打卡戰報
+        </button>
+      </div>
+    </div>
+
+    <!-- Monthly Calendar -->
+    <div>
+      <div class="cal-header-row">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="cal-prev-month">← 上個月</button>
+        <strong style="font-size:0.95rem;">${year} 年 ${month + 1} 月</strong>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="cal-next-month">下個月 →</button>
+      </div>
+      <div class="cal-weekdays">
+        <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+      </div>
+      <div class="calendar-grid">
+        ${calCells.join('')}
+      </div>
+      <p style="margin:0.45rem 0 0; font-size:0.75rem; color:var(--text-muted);">
+        💡 提示：每累積打卡滿 7 天自動贈送 1 張「🃏 補簽卡」；過去 7 天內若漏打卡，可直接點擊虛線框日期補簽救回連勝！
+      </p>
+    </div>
+
+    <!-- Streak Milestones -->
+    <div class="milestone-strip" aria-label="打卡里程碑徽章">
+      ${summary.milestones.map((ms) => `
+        <div class="milestone-badge ${ms.unlocked ? 'unlocked' : ''}">
+          <div style="font-size:1.15rem;">${ms.icon}</div>
+          <div>${esc(ms.title)}</div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function openCustomWordModal() {
+  const modal = document.getElementById('custom-word-modal');
+  if (!modal) return;
+  renderCustomWordModalContent();
+  modal.hidden = false;
+}
+
+function renderCustomWordModalContent() {
+  const container = document.getElementById('custom-word-modal-content');
+  if (!container) return;
+
+  container.innerHTML = `
+    <div class="modal-header">
+      <div>
+        <h2 id="custom-word-modal-title" class="modal-title">＋ 新增生字至專屬單字庫</h2>
+        <p style="margin:0.15rem 0 0; font-size:0.8rem; color:var(--text-secondary);">新增後自動納入 SRS 記憶卡、10 秒限時快刷與聽音辨字排程</p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="close-custom-word-modal">✕ 關閉</button>
+    </div>
+
+    <div class="segmented-tabs" style="width:100%; display:grid; grid-template-columns:1fr 1fr; margin-bottom:1rem;">
+      <button type="button" class="seg-btn ${ui.customWordTab === 'single' ? 'active' : ''}" data-action="set-custom-word-tab" data-tab="single">單筆完整新增</button>
+      <button type="button" class="seg-btn ${ui.customWordTab === 'batch' ? 'active' : ''}" data-action="set-custom-word-tab" data-tab="batch">多筆快速批次貼上</button>
+    </div>
+
+    ${ui.customWordTab === 'single' ? `
+      <div class="form-field">
+        <label for="cw-word">英文單字 / 片語 *</label>
+        <input id="cw-word" type="text" class="text-input" placeholder="例如：reconcile" />
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.6rem;">
+        <div class="form-field">
+          <label for="cw-pos">詞性</label>
+          <select id="cw-pos" class="select-control" style="width:100%; height:40px;">
+            <option value="v.">v. 動詞</option>
+            <option value="n.">n. 名詞</option>
+            <option value="adj.">adj. 形容詞</option>
+            <option value="adv.">adv. 副詞</option>
+            <option value="phr.">phr. 片語</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label for="cw-theme">歸入主題單字冊</label>
+          <select id="cw-theme" class="select-control" style="width:100%; height:40px;">
+            ${Object.values(THEMES).map((t) => `<option value="${t.id}">${esc(t.short)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="form-field">
+        <label for="cw-meaning">中文解釋 *</label>
+        <input id="cw-meaning" type="text" class="text-input" placeholder="例如：核對（帳目使一致）；調解" />
+      </div>
+      <div class="form-field">
+        <label for="cw-col">常考搭配詞（選填，以斜線分隔）</label>
+        <input id="cw-col" type="text" class="text-input" placeholder="例如：reconcile bank statements / reconcile differences" />
+      </div>
+      <div class="form-field">
+        <label for="cw-example">英文商務例句（選填）</label>
+        <input id="cw-example" type="text" class="text-input" placeholder="例如：The accountant reconciled the monthly bank statement." />
+      </div>
+      <button type="button" class="btn btn-primary" style="width:100%;" data-action="save-single-custom-word">✓ 儲存加入我的單字庫</button>
+    ` : `
+      <div class="form-field">
+        <label for="cw-batch-text">每行輸入一筆單字（格式：<code>英文單字 - 中文解釋</code> 或 <code>單字 | 詞性 | 解釋 | 例句</code>）</label>
+        <textarea
+          id="cw-batch-text"
+          rows="6"
+          class="text-input"
+          style="height:auto; padding:0.7rem;"
+          placeholder="reconcile - 核對帳目；調解&#10;retainer | n. | 預付顧問費 | We paid the law firm a monthly retainer.&#10;subordinate - 部屬；下級的"
+        ></textarea>
+      </div>
+      <button type="button" class="btn btn-primary" style="width:100%;" data-action="save-batch-custom-words">⚡ 批次匯入至單字庫</button>
+    `}
+  `;
+}
+
+// ==========================================================================
+// VIEW 1: 今日學習總覽 (Flagship Home Hero + Check-in Card + Daily 4-Step Routine)
 // ==========================================================================
 function renderHomeView() {
   const today = getTodayProgress(state);
-  const streak = calculateStreak(state.dailyLog);
+  const allVocab = getAllVocabList();
+  const streak = calculateStreak(state.dailyLog, state.checkIns);
+  const checkSummary = getCheckInSummary(state);
   const { dueCount, unseenCount } = getDueVocabQueue();
   const unresolvedCount = getUnresolvedMistakeIds().length;
   const masteredWords = Object.values(state.srs).filter((s) => s.interval >= 3).length;
   const routine = computeDailyRoutine();
-  const diag = computeFullDiagnostics(state, { vocabList: VOCAB_LIST, questionIndex: QUESTION_INDEX });
+  const diag = computeFullDiagnostics(state, { vocabList: allVocab, questionIndex: QUESTION_INDEX });
   const countdown = computeExamCountdown(state.prefs.examDate);
 
   const targetScore = state.prefs.targetScore || 860;
@@ -650,7 +940,7 @@ function renderHomeView() {
       <div class="page-title-row">
         <div>
           <h1 id="home-heading" class="page-heading">今日多益旗艦研習計畫</h1>
-          <p class="page-subheading">結合 AI 弱點落點雷達與「單字 → 聽力 → 閱讀 → 錯題」黃金四步流程，自動記錄每題配速與成長曲線。</p>
+          <p class="page-subheading">結合 AI 弱點雷達、「單字 → 聽力 → 閱讀 → 錯題」四步闖關與每日學習打卡系統。</p>
         </div>
         <div>
           ${heroCtaBtn}
@@ -720,6 +1010,37 @@ function renderHomeView() {
         </div>
       </div>
 
+      <!-- Daily Check-in Banner Card -->
+      <div class="checkin-home-card ${checkSummary.checkedInToday ? 'is-checked' : ''}">
+        <div style="display:flex; align-items:center; gap:0.85rem; flex:1; min-width:230px;">
+          <div class="checkin-streak-badge">
+            <span class="checkin-streak-num">${checkSummary.checkInStreak}</span>
+            <span class="checkin-streak-lbl">打卡天</span>
+          </div>
+          <div>
+            <div style="font-weight:800; font-size:0.98rem;">
+              ${checkSummary.checkedInToday
+                ? `✓ 今日已完成學習打卡！（${esc(checkSummary.todayRecord?.mood || '')}）`
+                : (today.wordsReviewed + today.questionsAnswered > 0
+                  ? `✨ 今日已累積 ${today.wordsReviewed + today.questionsAnswered} 次練習，快來蓋章完成今日打卡！`
+                  : '🔥 每日學習打卡挑戰：完成練習後蓋章累積連勝里程碑！')}
+            </div>
+            <div style="font-size:0.81rem; color:var(--text-secondary); margin-top:0.15rem;">
+              ${checkSummary.checkedInToday && checkSummary.todayRecord?.note
+                ? `今日小記：「${esc(checkSummary.todayRecord.note)}」 · 可用補簽卡 ${checkSummary.makeupCardsLeft} 張`
+                : `累積打卡 ${checkSummary.totalCheckIns} 天 · 擁有補簽卡 ${checkSummary.makeupCardsLeft} 張（滿 7 天再送 1 張）`}
+            </div>
+          </div>
+        </div>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          ${!checkSummary.checkedInToday ? `
+            <button id="btn-home-quick-checkin" class="btn btn-primary" data-action="open-checkin-modal">🔥 立即打卡蓋章</button>
+          ` : `
+            <button id="btn-home-view-calendar" class="btn btn-secondary" data-action="open-checkin-modal">📅 查看打卡月曆與分享戰報</button>
+          `}
+        </div>
+      </div>
+
       <!-- Compact 4-Metric KPI Strip -->
       <div class="summary-strip">
         <div class="metric-item">
@@ -728,9 +1049,9 @@ function renderHomeView() {
           <div class="metric-note">單字 ${today.wordsReviewed} · 聽力 ${today.listeningAnswered} · 閱讀 ${today.readingAnswered}</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">待複習 / 新單字</div>
-          <div class="metric-value">${dueCount} / ${unseenCount}</div>
-          <div class="metric-note">已熟記 ${masteredWords} / ${VOCAB_LIST.length} 核心字</div>
+          <div class="metric-label">單字庫熟記進度</div>
+          <div class="metric-value">${masteredWords} / ${allVocab.length}</div>
+          <div class="metric-note">今日待複習 ${dueCount} · 新字 ${unseenCount}</div>
         </div>
         <div class="metric-item">
           <div class="metric-label">金色證書配速達標率</div>
@@ -738,7 +1059,7 @@ function renderHomeView() {
           <div class="metric-note">超時拖慢題 ${diag.paceSummary.overPaceItems.length} 題</div>
         </div>
         <div class="metric-item">
-          <div class="metric-label">連續學習天數</div>
+          <div class="metric-label">連續活躍天數</div>
           <div class="metric-value">${streak} 天</div>
           <div class="metric-note">待訂正錯題 ${unresolvedCount} 題</div>
         </div>
@@ -858,29 +1179,14 @@ function renderHomeView() {
 
         <div class="quick-links-row">
           <span style="font-size:0.83rem; color:var(--text-secondary);">
-            <strong>PRO 專項捷徑：</strong>隨時切換單字限時快刷、聽力單句循環跟讀、超時題重練或單字總表檢索。
+            <strong>PRO 專項捷徑：</strong>瀏覽 10 大主題單字書、新增個人生字、限時單字快刷或練習超時題。
           </span>
           <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="books">📚 主題單字書櫃</button>
             <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="speed">⚡ 單字四選一快刷</button>
             <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="audio">🎧 聽音辨字測驗</button>
-            <button class="btn btn-secondary btn-sm" data-action="open-glossary">單字總表檢索</button>
             <button class="btn btn-secondary btn-sm" data-action="open-overpace">🐢 超時拖慢題</button>
           </div>
-        </div>
-      </div>
-
-      <div class="surface-card" style="margin-top: 1.15rem;">
-        <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:0.75rem;">
-          <div style="flex:1; min-width:240px;">
-            <h3 style="margin: 0 0 0.35rem; font-size: 0.95rem;">跨裝置安裝與離線同步小撇步</h3>
-            <p style="margin: 0; font-size: 0.84rem; color: var(--text-secondary);">
-              • <strong>iPhone / iPad (Safari)</strong>：點擊分享圖示 →「<strong>加入主畫面</strong>」，即可全螢幕離線背單字與刷題。<br>
-              • <strong>Android / 電腦 (Chrome / Edge)</strong>：點擊網址列右側「<strong>安裝應用程式</strong>」，並透過右上角「雲端同步」自動合併跨裝置進度與預測曲線。
-            </p>
-          </div>
-          <a href="./toeic-stride-github-pages.zip" download="toeic-stride-github-pages.zip" class="btn btn-secondary btn-sm" style="text-decoration:none;">
-            ⬇ 下載部署包 (.zip)
-          </a>
         </div>
       </div>
     </section>
@@ -888,7 +1194,7 @@ function renderHomeView() {
 }
 
 // ==========================================================================
-// VIEW 2: 單字特訓室 (SRS 卡 + ⚡限時四選一快刷 + 🎧聽音辨字 + 單字總表)
+// VIEW 2: 單字庫與記憶特訓中心 (📚主題單字書 + 🗂完整單字庫 + SRS卡 + ⚡快刷 + 🎧聽音)
 // ==========================================================================
 function ensureCurrentVocabCard() {
   const { queue } = getDueVocabQueue();
@@ -900,7 +1206,7 @@ function ensureCurrentVocabCard() {
     ui.currentCardId = queue[0].id;
     ui.cardFlipped = false;
   }
-  return VOCAB_INDEX.get(ui.currentCardId) || queue[0];
+  return getVocabById(ui.currentCardId) || queue[0];
 }
 
 function buildVocabQuizQuestion(excludeWordId = null, autoSpeak = false) {
@@ -910,9 +1216,9 @@ function buildVocabQuizQuestion(excludeWordId = null, autoSpeak = false) {
     return null;
   }
   const target = queue.find((w) => w.id !== excludeWordId) || queue[0];
-  const distractorsPool = VOCAB_LIST.filter((w) => w.id !== target.id);
+  const allWords = getAllVocabList();
+  const distractorsPool = allWords.filter((w) => w.id !== target.id);
 
-  // Prefer distractors sharing POS or level first for realistic TOEIC challenge
   const samePos = distractorsPool.filter((w) => w.pos === target.pos);
   const sourcePool = samePos.length >= 3 ? samePos : distractorsPool;
   const shuffled = [...sourcePool].sort(() => Math.random() - 0.5).slice(0, 3);
@@ -961,7 +1267,7 @@ function handleVocabQuizTimeout() {
   ui.vocabCombo = 0;
   reviewVocabCard(state, ui.vocabQuiz.wordId, 1);
   const afterRoutine = computeDailyRoutine();
-  const wordObj = VOCAB_INDEX.get(ui.vocabQuiz.wordId);
+  const wordObj = getVocabById(ui.vocabQuiz.wordId);
   if (wordObj) speakText(wordObj.word, { accent: state.prefs.accent, rate: state.prefs.rate });
   renderMain();
   notifyRoutineTransition(beforeRoutine, afterRoutine, 'vocab');
@@ -992,7 +1298,7 @@ function answerVocabQuizChoice(idx) {
   reviewVocabCard(state, ui.vocabQuiz.wordId, srsRating);
   const afterRoutine = computeDailyRoutine();
 
-  const wordObj = VOCAB_INDEX.get(ui.vocabQuiz.wordId);
+  const wordObj = getVocabById(ui.vocabQuiz.wordId);
   if (wordObj) {
     speakText(wordObj.word, { accent: state.prefs.accent, rate: state.prefs.rate });
   }
@@ -1004,7 +1310,7 @@ function answerVocabQuizChoice(idx) {
 
 function submitAudioSpellCheck(typedValue) {
   if (!ui.vocabQuiz || ui.vocabQuiz.spellSubmitted) return;
-  const wordObj = VOCAB_INDEX.get(ui.vocabQuiz.wordId);
+  const wordObj = getVocabById(ui.vocabQuiz.wordId);
   if (!wordObj) return;
   const cleanTyped = String(typedValue || '').trim().toLowerCase();
   if (!cleanTyped) return;
@@ -1026,47 +1332,101 @@ function submitAudioSpellCheck(typedValue) {
 }
 
 function renderVocabView() {
+  const allVocab = getAllVocabList();
+  const activeBookId = state.prefs.activeWordbook || 'all';
+  const activeBookMeta = WORDBOOKS.find((b) => b.id === activeBookId) || WORDBOOKS[0];
   const { dueCount, unseenCount, queue } = getDueVocabQueue();
 
   const headerHtml = `
     ${renderRoutineStrip('vocab')}
     <div class="page-title-row">
       <div>
-        <h1 class="page-heading">Step 1 · 單字特訓室</h1>
-        <p class="page-subheading">目前範圍共 ${queue.length} 字（今日待複習 ${dueCount} · 新字 ${unseenCount}），四種 PRO 記憶模式同步更新 SRS 排程。</p>
+        <h1 class="page-heading">多益單字庫與記憶特訓中心</h1>
+        <p class="page-subheading">
+          總詞庫共 <strong>${allVocab.length}</strong> 個高頻商務字彙 · 目前選用「<strong>${esc(activeBookMeta.title)}</strong>」（待複習 ${dueCount} · 新字 ${unseenCount}）
+        </p>
       </div>
-      <div class="segmented-tabs" role="tablist">
-        <button id="tab-vocab-srs" class="seg-btn ${ui.vocabMode === 'srs' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="srs">SRS 記憶卡</button>
-        <button id="tab-vocab-speed" class="seg-btn ${ui.vocabMode === 'speed' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="speed">⚡ 限時快刷</button>
-        <button id="tab-vocab-audio" class="seg-btn ${ui.vocabMode === 'audio' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="audio">🎧 聽音辨字</button>
-        <button id="tab-vocab-glossary" class="seg-btn ${ui.vocabMode === 'glossary' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="glossary">單字總表</button>
+      <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" data-action="open-custom-word-modal">＋ 新增自訂生字</button>
+        <div class="segmented-tabs" role="tablist">
+          <button id="tab-vocab-books" class="seg-btn ${ui.vocabMode === 'books' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="books">📚 主題單字書</button>
+          <button id="tab-vocab-glossary" class="seg-btn ${ui.vocabMode === 'glossary' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="glossary">🗂 完整單字庫</button>
+          <button id="tab-vocab-srs" class="seg-btn ${ui.vocabMode === 'srs' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="srs">SRS 記憶卡</button>
+          <button id="tab-vocab-speed" class="seg-btn ${ui.vocabMode === 'speed' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="speed">⚡ 限時快刷</button>
+          <button id="tab-vocab-audio" class="seg-btn ${ui.vocabMode === 'audio' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="audio">🎧 聽音辨字</button>
+        </div>
       </div>
     </div>
   `;
 
-  if (!queue.length) {
+  // TAB 1: Wordbooks Library Bookshelf (主題單字書櫃)
+  if (ui.vocabMode === 'books') {
     return `
       <section>
         ${headerHtml}
-        <div class="surface-card">目前篩選條件下沒有單字，請將上方主題或難度切換回「全部」。</div>
+        <div class="wordbook-grid">
+          ${WORDBOOKS.map((book) => {
+            const words = getWordsForBook(book.id);
+            const total = words.length;
+            const mastered = words.filter((w) => state.srs[w.id]?.interval >= 3).length;
+            const learning = words.filter((w) => state.srs[w.id] && state.srs[w.id].interval < 3).length;
+            const pct = total > 0 ? Math.round((mastered / total) * 100) : 0;
+            const isSelected = activeBookId === book.id;
+
+            return `
+              <article class="wordbook-card ${isSelected ? 'is-selected' : ''}">
+                <div>
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.35rem;">
+                    <span class="tag ${book.id === 'gold' ? 'tag-gold' : 'tag-part'}">${esc(book.badge)}</span>
+                    <span style="font-family:var(--font-mono); font-size:0.78rem; color:var(--text-muted);">共 ${total} 字</span>
+                  </div>
+                  <h2 style="margin:0; font-size:1.05rem; font-weight:800;">${esc(book.title)}</h2>
+                  <p style="margin:0.25rem 0 0.65rem; font-size:0.83rem; color:var(--text-secondary);">${esc(book.subtitle)}</p>
+
+                  <div class="step-progress-wrap" style="max-width:100%;">
+                    <div class="step-progress-bar">
+                      <div class="step-progress-fill" style="width:${pct}%;"></div>
+                    </div>
+                    <span class="step-progress-text">熟記 ${mastered}/${total} (${learning} 複習中)</span>
+                  </div>
+                </div>
+
+                <div style="display:flex; gap:0.45rem; flex-wrap:wrap; justify-content:flex-end;">
+                  <button class="btn btn-secondary btn-sm" data-action="browse-wordbook" data-book="${book.id}" ${total === 0 && book.id !== 'custom_saved' ? 'disabled' : ''}>
+                    檢視詞表 (${total})
+                  </button>
+                  <button class="btn btn-primary btn-sm" data-action="study-wordbook" data-book="${book.id}" data-target-mode="srs" ${total === 0 ? 'disabled' : ''}>
+                    ${isSelected ? '▶ 繼續背此冊' : '選此冊背單字'}
+                  </button>
+                  <button class="btn btn-secondary btn-sm" data-action="study-wordbook" data-book="${book.id}" data-target-mode="speed" ${total === 0 ? 'disabled' : ''}>
+                    ⚡ 快刷此冊
+                  </button>
+                </div>
+              </article>
+            `;
+          }).join('')}
+        </div>
       </section>
     `;
   }
 
-  // MODE 4: Glossary
+  // TAB 2: Full Searchable & Filterable Vocabulary Bank (完整單字庫)
   if (ui.vocabMode === 'glossary') {
+    const bookWords = getWordsForBook(activeBookId);
     const keyword = ui.vocabSearch.trim().toLowerCase();
-    const list = queue.filter((v) => {
+    const list = bookWords.filter((v) => {
       const srs = state.srs[v.id];
       if (ui.vocabFilter === 'unseen' && srs) return false;
       if (ui.vocabFilter === 'learning' && (!srs || srs.interval >= 3)) return false;
       if (ui.vocabFilter === 'mastered' && (!srs || srs.interval < 3)) return false;
       if (ui.vocabFilter === 'saved' && !isBookmarked(state.savedWords, v.id)) return false;
+      if (ui.vocabPosFilter !== 'all' && v.pos !== ui.vocabPosFilter) return false;
 
       if (!keyword) return true;
       return (
         v.word.toLowerCase().includes(keyword) ||
         v.meaning.toLowerCase().includes(keyword) ||
+        (v.synonyms && v.synonyms.toLowerCase().includes(keyword)) ||
         v.collocations.some((c) => c.toLowerCase().includes(keyword))
       );
     });
@@ -1074,21 +1434,42 @@ function renderVocabView() {
     return `
       <section>
         ${headerHtml}
-        <div class="vocab-search-bar">
-          <input id="vocab-search-input" type="search" class="text-input" style="flex:1; min-width:220px;" placeholder="搜尋英文單字、中文解釋或常考搭配詞…" value="${esc(ui.vocabSearch)}" />
+        <div class="surface-card" style="padding:0.9rem 1.05rem; margin-bottom:1rem;">
+          <div style="display:flex; flex-wrap:wrap; gap:0.6rem; align-items:center; justify-content:space-between; margin-bottom:0.65rem;">
+            <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; flex:1; min-width:240px;">
+              <select id="glossary-book-select" class="select-control" aria-label="切換單字書範圍">
+                ${WORDBOOKS.map((b) => `<option value="${b.id}" ${activeBookId === b.id ? 'selected' : ''}>單字書：${esc(b.title)} (${getWordsForBook(b.id).length})</option>`).join('')}
+              </select>
+              <select id="glossary-pos-select" class="select-control" aria-label="篩選詞性">
+                <option value="all" ${ui.vocabPosFilter === 'all' ? 'selected' : ''}>全部詞性</option>
+                <option value="n." ${ui.vocabPosFilter === 'n.' ? 'selected' : ''}>n. 名詞</option>
+                <option value="v." ${ui.vocabPosFilter === 'v.' ? 'selected' : ''}>v. 動詞</option>
+                <option value="adj." ${ui.vocabPosFilter === 'adj.' ? 'selected' : ''}>adj. 形容詞</option>
+                <option value="adv." ${ui.vocabPosFilter === 'adv.' ? 'selected' : ''}>adv. 副詞</option>
+              </select>
+              <input id="vocab-search-input" type="search" class="text-input" style="flex:1; min-width:190px; height:34px;" placeholder="搜尋英文、中文、同義字或搭配詞…" value="${esc(ui.vocabSearch)}" />
+            </div>
+            <span style="font-family:var(--font-mono); font-size:0.78rem; color:var(--text-muted);">顯示 ${list.length} / ${bookWords.length} 字</span>
+          </div>
+
           <div class="preset-group">
             ${[
-              { id: 'all', label: '全部' },
+              { id: 'all', label: '全部狀態' },
               { id: 'unseen', label: '未學新字' },
               { id: 'learning', label: '複習中' },
               { id: 'mastered', label: '已熟記' },
-              { id: 'saved', label: '★ 收藏' }
+              { id: 'saved', label: '★ 重點收藏' }
             ].map((f) => `
               <button class="preset-chip ${ui.vocabFilter === f.id ? 'active' : ''}" data-action="set-vocab-filter" data-filter="${f.id}">${f.label}</button>
             `).join('')}
           </div>
         </div>
-        ${list.length === 0 ? `<div class="surface-card">找不到符合條件的單字，請調整篩選或關鍵字。</div>` : `
+
+        ${list.length === 0 ? `
+          <div class="surface-card">
+            目前此分類沒有符合條件的單字。您可以切換回「ETS 多益全題庫總詞庫」或點擊右上角「＋ 新增自訂生字」！
+          </div>
+        ` : `
           <div class="vocab-grid">
             ${list.map((v) => {
               const srs = state.srs[v.id];
@@ -1097,25 +1478,29 @@ function renderVocabView() {
               return `
                 <article class="surface-card">
                   <div class="card-top-bar">
-                    <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
-                      <span class="tag ${v.level === 'gold' ? 'tag-gold' : 'tag-foundation'}">${v.level === 'gold' ? '750–860+' : '550–700'}</span>
+                    <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap;">
+                      <span class="tag ${v.level === 'gold' ? 'tag-gold' : 'tag-foundation'}">${v.custom ? '自建生字' : (v.level === 'gold' ? '860+ 金證' : '550–700')}</span>
                       <span class="tag tag-theme">${esc(THEMES[v.theme]?.short || v.theme)}</span>
                       <span class="tag tag-part">${esc(statusText)}</span>
                     </div>
-                    <button class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${v.id}">
-                      ${saved ? '★ 已收藏' : '☆ 收藏'}
-                    </button>
+                    <div style="display:flex; gap:0.25rem; align-items:center;">
+                      <button class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${v.id}">
+                        ${saved ? '★ 已收藏' : '☆ 收藏'}
+                      </button>
+                      ${v.custom ? `<button class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="delete-custom-word" data-id="${v.id}">刪除</button>` : ''}
+                    </div>
                   </div>
-                  <div style="display:flex; align-items:baseline; justify-content:space-between; gap:0.5rem; margin:0.65rem 0 0.35rem;">
+                  <div style="display:flex; align-items:baseline; justify-content:space-between; gap:0.5rem; margin:0.6rem 0 0.3rem;">
                     <div>
                       <strong style="font-size:1.22rem;">${esc(v.word)}</strong>
                       <span style="color:var(--text-muted); font-size:0.85rem; margin-left:0.4rem;">${esc(v.pos)} ${esc(v.phonetic)}</span>
                     </div>
                     <button class="audio-pill" data-action="speak-word" data-id="${v.id}">🔊 發音</button>
                   </div>
-                  <div style="font-weight:700; color:var(--brand-navy); margin-bottom:0.45rem;">${esc(v.meaning)}</div>
-                  <div style="font-size:0.83rem; color:var(--text-secondary); margin-bottom:0.45rem;">${esc(v.example)}</div>
-                  <div style="font-size:0.8rem; color:var(--text-muted);">搭配：${esc(v.collocations.join(' ／ '))}</div>
+                  <div style="font-weight:800; color:var(--brand-navy); margin-bottom:0.4rem;">${esc(v.meaning)}</div>
+                  <div style="font-size:0.83rem; color:var(--text-secondary); margin-bottom:0.4rem;">${esc(v.example)}</div>
+                  <div style="font-size:0.79rem; color:var(--text-muted);">搭配：${esc(v.collocations.join(' ／ '))}</div>
+                  ${v.synonyms ? `<div style="font-size:0.77rem; color:var(--gold-text); margin-top:0.22rem;">同義替換：${esc(v.synonyms)}</div>` : ''}
                 </article>
               `;
             }).join('')}
@@ -1125,18 +1510,28 @@ function renderVocabView() {
     `;
   }
 
-  // MODE 2 & MODE 3: PRO Speed Quiz & Audio Dictation Quiz
+  const bookBanner = `
+    <div style="display:flex; justify-content:center; margin-bottom:0.8rem;">
+      <span class="active-book-pill">
+        📖 練習範圍：${esc(activeBookMeta.title)}（共 ${queue.length} 字）
+        <button type="button" style="text-decoration:underline; font-size:0.76rem; margin-left:0.35rem;" data-action="set-vocab-mode" data-mode="books">換單字書</button>
+      </span>
+    </div>
+  `;
+
+  // TAB 4 & TAB 5: PRO Speed Quiz & Audio Dictation Quiz
   if (ui.vocabMode === 'speed' || ui.vocabMode === 'audio') {
-    if (!ui.vocabQuiz || !VOCAB_INDEX.has(ui.vocabQuiz.wordId) || !queue.some((w) => w.id === ui.vocabQuiz.wordId)) {
+    if (!ui.vocabQuiz || !getVocabById(ui.vocabQuiz.wordId) || !queue.some((w) => w.id === ui.vocabQuiz.wordId)) {
       buildVocabQuizQuestion(null, ui.vocabMode === 'audio');
     }
     const qz = ui.vocabQuiz;
-    const wordObj = VOCAB_INDEX.get(qz.wordId);
+    const wordObj = getVocabById(qz.wordId);
     const revealed = qz.chosenIdx !== null || qz.timedOut || qz.spellSubmitted;
 
     return `
       <section>
         ${headerHtml}
+        ${bookBanner}
         <div class="flashcard-stage">
           <div class="flashcard-box">
             ${ui.vocabMode === 'speed' && !revealed ? `
@@ -1254,7 +1649,7 @@ function renderVocabView() {
     `;
   }
 
-  // MODE 1: Classic SRS Flashcard
+  // TAB 3: Classic SRS Flashcard
   const card = ensureCurrentVocabCard();
   const saved = isBookmarked(state.savedWords, card.id);
   const noteObj = state.notes[card.id];
@@ -1262,11 +1657,12 @@ function renderVocabView() {
   return `
     <section>
       ${headerHtml}
+      ${bookBanner}
       <div class="flashcard-stage">
         <div class="flashcard-box">
           <div class="card-top-bar">
             <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
-              <span class="tag ${card.level === 'gold' ? 'tag-gold' : 'tag-foundation'}">${card.level === 'gold' ? '金色證書 750–860+' : '基礎穩固 550–700'}</span>
+              <span class="tag ${card.level === 'gold' ? 'tag-gold' : 'tag-foundation'}">${card.custom ? '自建生字' : (card.level === 'gold' ? '金色證書 750–860+' : '基礎穩固 550–700')}</span>
               <span class="tag tag-theme">${esc(THEMES[card.theme]?.label || card.theme)}</span>
             </div>
             <button id="btn-bookmark-word" class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${card.id}">
@@ -1428,7 +1824,7 @@ function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
 // VIEW 3: 聽力精聽與跟讀室 (abceed Single-Line Loop, Masking & Shadowing)
 // ==========================================================================
 function getFilteredListeningSets() {
-  return LISTENING_SETS.filter((s) => s.part === ui.listeningPart && matchesFilter(s));
+  return LISTENING_SETS.filter((s) => s.part === ui.listeningPart);
 }
 
 function formatMaskedTranscriptHtml(text, maskMode) {
@@ -1624,9 +2020,9 @@ function renderListeningView() {
 // VIEW 4: 文法與商務閱讀配速室 (Part 5 / Part 6 / Part 7)
 // ==========================================================================
 function getFilteredReadingItems() {
-  if (ui.readingPart === 'part5') return PART5_QUESTIONS.filter(matchesFilter);
-  if (ui.readingPart === 'part6') return PART6_PASSAGES.filter(matchesFilter);
-  return PART7_PASSAGES.filter(matchesFilter);
+  if (ui.readingPart === 'part5') return PART5_QUESTIONS;
+  if (ui.readingPart === 'part6') return PART6_PASSAGES;
+  return PART7_PASSAGES;
 }
 
 function renderReadingView() {
@@ -1789,7 +2185,7 @@ function renderReadingView() {
 // VIEW 5: AI 實戰弱點診斷室 (7-Axis Radar + Growth Curve + Heatmap + AI Drill)
 // ==========================================================================
 function renderAnalyticsView() {
-  const diag = computeFullDiagnostics(state, { vocabList: VOCAB_LIST, questionIndex: QUESTION_INDEX });
+  const diag = computeFullDiagnostics(state, { vocabList: getAllVocabList(), questionIndex: QUESTION_INDEX });
   const heatmap = buildStudyHeatmap(state.dailyLog, 28);
 
   // Interactive AI Smart Drill Session
@@ -1987,7 +2383,7 @@ function renderNotebookView() {
     .filter(([id, m]) => m.resolved && QUESTION_INDEX.has(id))
     .map(([id]) => id);
 
-  const savedWordIds = Object.keys(state.savedWords).filter((id) => isBookmarked(state.savedWords, id) && VOCAB_INDEX.has(id));
+  const savedWordIds = Object.keys(state.savedWords).filter((id) => isBookmarked(state.savedWords, id) && Boolean(getVocabById(id)));
   const savedQuestionIds = Object.keys(state.savedQuestions).filter((id) => isBookmarked(state.savedQuestions, id) && QUESTION_INDEX.has(id));
 
   const headerHtml = `
@@ -2164,7 +2560,7 @@ function renderNotebookView() {
         ${headerHtml}
         <div class="vocab-grid">
           ${savedWordIds.map((id) => {
-            const v = VOCAB_INDEX.get(id);
+            const v = getVocabById(id);
             const note = state.notes[id]?.text || '';
             return `
               <article class="surface-card">
@@ -2218,6 +2614,8 @@ function renderNotebookView() {
 function renderMain() {
   const root = document.getElementById('app-main');
   if (!root) return;
+
+  updateCheckInHeaderBadge();
 
   if (ui.route === 'home') root.innerHTML = renderHomeView();
   else if (ui.route === 'vocab') root.innerHTML = renderVocabView();
@@ -2274,7 +2672,27 @@ function renderMain() {
     });
   }
 
-  // Wire Vocab Glossary Search
+  // Wire Vocab Glossary Controls
+  const glossaryBookSel = document.getElementById('glossary-book-select');
+  if (glossaryBookSel) {
+    glossaryBookSel.addEventListener('change', (e) => {
+      state.prefs.activeWordbook = e.target.value;
+      saveState(state);
+      ui.currentCardId = null;
+      ui.vocabQuiz = null;
+      renderMain();
+      scheduleBackgroundSync();
+    });
+  }
+
+  const glossaryPosSel = document.getElementById('glossary-pos-select');
+  if (glossaryPosSel) {
+    glossaryPosSel.addEventListener('change', (e) => {
+      ui.vocabPosFilter = e.target.value;
+      renderMain();
+    });
+  }
+
   const searchInput = document.getElementById('vocab-search-input');
   if (searchInput) {
     searchInput.addEventListener('input', (e) => {
@@ -2328,6 +2746,209 @@ function launchQuestionDrillQueue(ids, title = 'AI 弱點補強特訓') {
 async function handleActionClick(btn) {
   const action = btn.dataset.action;
   if (!action) return;
+
+  // Daily Check-in Modal Actions
+  if (action === 'open-checkin-modal') {
+    openCheckInModal();
+    return;
+  }
+
+  if (action === 'close-checkin-modal') {
+    const m = document.getElementById('checkin-modal');
+    if (m) m.hidden = true;
+    return;
+  }
+
+  if (action === 'set-checkin-mood') {
+    const noteEl = document.getElementById('checkin-note-input');
+    if (noteEl) ui.checkInNote = noteEl.value;
+    ui.checkInMood = btn.dataset.mood || '🔥 狀態絕佳';
+    renderCheckInModalContent();
+    return;
+  }
+
+  if (action === 'submit-daily-checkin') {
+    const noteEl = document.getElementById('checkin-note-input');
+    if (noteEl) ui.checkInNote = noteEl.value;
+    const wasChecked = getCheckInSummary(state).checkedInToday;
+    performDailyCheckIn(state, {
+      dateKey: getTodayKey(),
+      mood: ui.checkInMood,
+      note: ui.checkInNote,
+      isMakeup: false
+    });
+    const afterSum = getCheckInSummary(state);
+    updateCheckInHeaderBadge();
+    renderCheckInModalContent();
+    renderMain();
+    showToast(wasChecked ? '✓ 已更新今日打卡心情與小記！' : `🎉 今日打卡蓋章成功！目前連勝 ${afterSum.checkInStreak} 天！`);
+    scheduleBackgroundSync();
+    return;
+  }
+
+  if (action === 'makeup-checkin') {
+    const targetDate = btn.dataset.date;
+    const sumBefore = getCheckInSummary(state);
+    if (!targetDate || sumBefore.makeupCardsLeft <= 0) {
+      showToast('目前沒有可用的補簽卡');
+      return;
+    }
+    performDailyCheckIn(state, {
+      dateKey: targetDate,
+      mood: '🃏 補簽救回連勝',
+      note: '使用補簽卡補打卡',
+      isMakeup: true
+    });
+    const sumAfter = getCheckInSummary(state);
+    updateCheckInHeaderBadge();
+    renderCheckInModalContent();
+    renderMain();
+    showToast(`🃏 已成功補簽 ${targetDate}！目前連勝 ${sumAfter.checkInStreak} 天（剩餘補簽卡 ${sumAfter.makeupCardsLeft} 張）`);
+    scheduleBackgroundSync();
+    return;
+  }
+
+  if (action === 'copy-checkin-share') {
+    const noteEl = document.getElementById('checkin-note-input');
+    if (noteEl) ui.checkInNote = noteEl.value;
+    const sum = getCheckInSummary(state);
+    const todayProg = getTodayProgress(state);
+    const est = estimateToeicScore(state);
+    const shareLines = [
+      `【TOEIC Stride 每日學習打卡戰報】📅 ${getTodayKey()}`,
+      `🔥 連續打卡：第 ${Math.max(1, sum.checkInStreak)} 天（累積 ${Math.max(1, sum.totalCheckIns)} 天）`,
+      `📚 今日進度：單字複習 ${todayProg.wordsReviewed} 字 ｜ 聽讀刷題 ${todayProg.questionsAnswered} 題`,
+      est.score ? `🎯 AI 預估落點：${est.score} 分（目標 ${state.prefs.targetScore || 860} 分）` : `🎯 目標分數：${state.prefs.targetScore || 860} 分`,
+      `💬 今日狀態：${ui.checkInMood}${ui.checkInNote ? ` — 「${ui.checkInNote}」` : ''}`
+    ];
+    try {
+      await navigator.clipboard.writeText(shareLines.join('\n'));
+      showToast('📋 已複製今日打卡戰報！可直接貼至 LINE / IG / Threads 分享');
+    } catch {
+      showToast('戰報已準備完成（此瀏覽器限制自動剪貼簿存取）');
+    }
+    return;
+  }
+
+  if (action === 'cal-prev-month' || action === 'cal-next-month') {
+    const noteEl = document.getElementById('checkin-note-input');
+    if (noteEl) ui.checkInNote = noteEl.value;
+    if (action === 'cal-prev-month') {
+      ui.checkInCalMonth -= 1;
+      if (ui.checkInCalMonth < 0) {
+        ui.checkInCalMonth = 11;
+        ui.checkInCalYear -= 1;
+      }
+    } else {
+      ui.checkInCalMonth += 1;
+      if (ui.checkInCalMonth > 11) {
+        ui.checkInCalMonth = 0;
+        ui.checkInCalYear += 1;
+      }
+    }
+    renderCheckInModalContent();
+    return;
+  }
+
+  // Vocabulary Bank & Custom Word Actions
+  if (action === 'browse-wordbook') {
+    state.prefs.activeWordbook = btn.dataset.book || 'all';
+    saveState(state);
+    ui.vocabFilter = 'all';
+    ui.vocabPosFilter = 'all';
+    ui.vocabSearch = '';
+    ui.vocabMode = 'glossary';
+    renderMain();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scheduleBackgroundSync();
+    return;
+  }
+
+  if (action === 'study-wordbook') {
+    stopSpeedQuizTimer();
+    stopSpeech();
+    state.prefs.activeWordbook = btn.dataset.book || 'all';
+    saveState(state);
+    ui.currentCardId = null;
+    ui.vocabQuiz = null;
+    ui.cardFlipped = false;
+    ui.vocabMode = btn.dataset.targetMode || 'srs';
+    if (ui.vocabMode === 'speed' || ui.vocabMode === 'audio') {
+      buildVocabQuizQuestion(null, ui.vocabMode === 'audio');
+    }
+    renderMain();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scheduleBackgroundSync();
+    return;
+  }
+
+  if (action === 'open-custom-word-modal') {
+    openCustomWordModal();
+    return;
+  }
+
+  if (action === 'close-custom-word-modal') {
+    const m = document.getElementById('custom-word-modal');
+    if (m) m.hidden = true;
+    return;
+  }
+
+  if (action === 'set-custom-word-tab') {
+    ui.customWordTab = btn.dataset.tab || 'single';
+    renderCustomWordModalContent();
+    return;
+  }
+
+  if (action === 'save-single-custom-word') {
+    const word = document.getElementById('cw-word')?.value || '';
+    const pos = document.getElementById('cw-pos')?.value || 'n.';
+    const theme = document.getElementById('cw-theme')?.value || 'office';
+    const meaning = document.getElementById('cw-meaning')?.value || '';
+    const collocations = document.getElementById('cw-col')?.value || '';
+    const example = document.getElementById('cw-example')?.value || '';
+
+    if (!word.trim() || !meaning.trim()) {
+      showToast('⚠️ 請至少填寫「英文單字」與「中文解釋」');
+      return;
+    }
+    const created = addCustomWord(state, { word, pos, theme, meaning, collocations, example });
+    if (created) {
+      const m = document.getElementById('custom-word-modal');
+      if (m) m.hidden = true;
+      ui.currentCardId = null;
+      renderMain();
+      showToast(`✓ 已新增「${created.word}」至專屬單字庫！`);
+      scheduleBackgroundSync();
+    }
+    return;
+  }
+
+  if (action === 'save-batch-custom-words') {
+    const raw = document.getElementById('cw-batch-text')?.value || '';
+    const count = batchImportCustomWords(state, raw);
+    if (count <= 0) {
+      showToast('⚠️ 未偵測到有效格式，請以「英文單字 - 中文解釋」每行一筆輸入');
+      return;
+    }
+    const m = document.getElementById('custom-word-modal');
+    if (m) m.hidden = true;
+    ui.currentCardId = null;
+    renderMain();
+    showToast(`⚡ 成功批次匯入 ${count} 個自訂生字至單字庫！`);
+    scheduleBackgroundSync();
+    return;
+  }
+
+  if (action === 'delete-custom-word') {
+    const id = btn.dataset.id;
+    if (deleteCustomWord(state, id)) {
+      if (ui.currentCardId === id) ui.currentCardId = null;
+      renderMain();
+      showToast('已從自訂生字庫刪除');
+      scheduleBackgroundSync();
+    }
+    return;
+  }
 
   if (action === 'go-route') {
     if (btn.dataset.route === 'analytics') ui.aiDrillActive = false;
@@ -2384,7 +3005,7 @@ async function handleActionClick(btn) {
 
   // AI Smart Drill & Dimension Practice
   if (action === 'start-ai-drill') {
-    const diag = computeFullDiagnostics(state, { vocabList: VOCAB_LIST, questionIndex: QUESTION_INDEX });
+    const diag = computeFullDiagnostics(state, { vocabList: getAllVocabList(), questionIndex: QUESTION_INDEX });
     launchQuestionDrillQueue(diag.recommendedDrillIds, 'AI 弱點補強特訓（精選 5 題）');
     return;
   }
@@ -2470,7 +3091,7 @@ async function handleActionClick(btn) {
 
   if (action === 'flip-card') {
     ui.cardFlipped = true;
-    const card = VOCAB_INDEX.get(ui.currentCardId);
+    const card = getVocabById(ui.currentCardId);
     if (card) {
       speakText(card.word, { accent: state.prefs.accent, rate: state.prefs.rate });
     }
@@ -2496,13 +3117,13 @@ async function handleActionClick(btn) {
   }
 
   if (action === 'speak-word') {
-    const v = VOCAB_INDEX.get(btn.dataset.id);
+    const v = getVocabById(btn.dataset.id);
     if (v) speakText(v.word, { accent: state.prefs.accent, rate: state.prefs.rate });
     return;
   }
 
   if (action === 'speak-example') {
-    const v = VOCAB_INDEX.get(btn.dataset.id);
+    const v = getVocabById(btn.dataset.id);
     if (v) speakText(v.example, { accent: state.prefs.accent, rate: state.prefs.rate });
     return;
   }
@@ -3222,41 +3843,12 @@ function setupSyncModal() {
 function init() {
   applyThemeMode();
   updateSyncStatusBadge();
+  updateCheckInHeaderBadge();
   updateNavBadges();
 
-  const levelSel = document.getElementById('global-level-filter');
-  const themeSel = document.getElementById('global-theme-filter');
-
-  if (levelSel) {
-    levelSel.innerHTML = Object.values(LEVELS)
-      .map((l) => `<option value="${l.id}" ${state.prefs.level === l.id ? 'selected' : ''}>難度：${esc(l.label)}</option>`)
-      .join('');
-    levelSel.addEventListener('change', (e) => {
-      state.prefs.level = e.target.value;
-      saveState(state);
-      ui.currentCardId = null;
-      ui.vocabQuiz = null;
-      ui.readingIndex = 0;
-      ui.listeningIndex = 0;
-      renderMain();
-    });
-  }
-
-  if (themeSel) {
-    themeSel.innerHTML = `<option value="all">主題：全部六大商務情境</option>` +
-      Object.values(THEMES)
-        .map((t) => `<option value="${t.id}" ${state.prefs.theme === t.id ? 'selected' : ''}>主題：${esc(t.label)}</option>`)
-        .join('');
-    themeSel.addEventListener('change', (e) => {
-      state.prefs.theme = e.target.value;
-      saveState(state);
-      ui.currentCardId = null;
-      ui.vocabQuiz = null;
-      ui.readingIndex = 0;
-      ui.listeningIndex = 0;
-      renderMain();
-    });
-  }
+  document.getElementById('btn-open-checkin')?.addEventListener('click', () => {
+    openCheckInModal();
+  });
 
   document.getElementById('btn-theme-toggle')?.addEventListener('click', () => {
     state.prefs.themeMode = state.prefs.themeMode === 'dark' ? 'light' : 'dark';
@@ -3272,20 +3864,40 @@ function init() {
     });
   });
 
-  document.getElementById('app-main')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action]');
-    if (btn) handleActionClick(btn);
-  });
+  // Delegate [data-action] clicks inside main workspace & dynamic modals
+  const delegatedContainers = [
+    document.getElementById('app-main'),
+    document.getElementById('checkin-modal'),
+    document.getElementById('custom-word-modal')
+  ];
+  for (const containerEl of delegatedContainers) {
+    containerEl?.addEventListener('click', (e) => {
+      if (containerEl.classList.contains('modal-backdrop') && e.target === containerEl) {
+        containerEl.hidden = true;
+        return;
+      }
+      const btn = e.target.closest('[data-action]');
+      if (btn) handleActionClick(btn);
+    });
+  }
 
   // Keyboard shortcuts for Desktop & iPad external keyboard
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      for (const modalId of ['checkin-modal', 'custom-word-modal', 'sync-modal']) {
+        const m = document.getElementById(modalId);
+        if (m && !m.hidden) m.hidden = true;
+      }
+      return;
+    }
+
     if (e.target.matches('input, textarea, select')) return;
 
     if (ui.route === 'vocab' && ui.vocabMode === 'srs') {
       if (e.code === 'Space' && !ui.cardFlipped) {
         e.preventDefault();
         ui.cardFlipped = true;
-        const card = VOCAB_INDEX.get(ui.currentCardId);
+        const card = getVocabById(ui.currentCardId);
         if (card) speakText(card.word, { accent: state.prefs.accent, rate: state.prefs.rate });
         renderMain();
       } else if (ui.cardFlipped && ['1', '2', '3', '4'].includes(e.key)) {

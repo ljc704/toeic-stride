@@ -14,11 +14,19 @@ export function loadSyncConfig() {
 }
 
 export function saveSyncConfig(cfg) {
-  localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(cfg));
+  try {
+    localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(cfg));
+  } catch {
+    // Ignore storage quota / private mode restrictions
+  }
 }
 
 export function clearSyncConfig() {
-  localStorage.removeItem(SYNC_CFG_KEY);
+  try {
+    localStorage.removeItem(SYNC_CFG_KEY);
+  } catch {
+    // Ignore private mode restrictions
+  }
 }
 
 function getHeaders(token) {

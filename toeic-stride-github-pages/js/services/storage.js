@@ -49,20 +49,21 @@ export function getTodayProgress(state) {
 
 export function createDefaultState() {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     updatedAt: Date.now(),
     prefs: {
-      level: 'all',          // 'all' | 'foundation' | 'gold'
-      theme: 'all',          // 'all' | theme key
       accent: 'auto',        // 'auto' | 'en-US' | 'en-GB' | 'en-AU'
       rate: 1.0,             // 0.85 | 1.0 | 1.15
       themeMode: 'light',    // 'light' | 'dark'
       targetScore: 860,      // 400..990
       examDate: '',          // 'YYYY-MM-DD' or ''
+      activeWordbook: 'all', // wordbook deck id
       dailyTargets: { ...DEFAULT_DAILY_TARGETS }
     },
     // wordId -> { reps, interval, ease, dueAt, lastRating, reviews, updatedAt }
     srs: {},
+    // wordId -> custom vocab item { id, word, phonetic, pos, level, theme, meaning, collocations, example, translation, tip, custom, deleted, updatedAt }
+    customWords: {},
     // questionId -> { correct, attempts, correctCount, lastChoice, lastTimeSec, targetSec, overPace, overPaceCount, bestTimeSec, updatedAt }
     questionStats: {},
     // questionId -> { wrongCount, lastChoice, resolved, addedAt, updatedAt }
@@ -74,6 +75,8 @@ export function createDefaultState() {
     notes: {},
     // 'YYYY-MM-DD' -> { wordsReviewed, questionsAnswered, listeningAnswered, readingAnswered, mistakesResolved }
     dailyLog: {},
+    // 'YYYY-MM-DD' -> { checkedIn, mood, note, wordsSnap, questionsSnap, scoreSnap, isMakeup, updatedAt }
+    checkIns: {},
     // 'YYYY-MM-DD' -> { score, lc, rc, updatedAt }
     scoreHistory: {}
   };
@@ -110,6 +113,7 @@ export function loadState() {
       ...(parsed.prefs || {}),
       targetScore: sanitizeTargetScore(parsed.prefs?.targetScore),
       examDate: typeof parsed.prefs?.examDate === 'string' ? parsed.prefs.examDate : '',
+      activeWordbook: parsed.prefs?.activeWordbook || 'all',
       dailyTargets: sanitizeTargets(parsed.prefs?.dailyTargets)
     };
     return {
@@ -117,12 +121,14 @@ export function loadState() {
       ...parsed,
       prefs: mergedPrefs,
       srs: parsed.srs || {},
+      customWords: parsed.customWords || {},
       questionStats: parsed.questionStats || {},
       mistakes: parsed.mistakes || {},
       savedWords: parsed.savedWords || {},
       savedQuestions: parsed.savedQuestions || {},
       notes: parsed.notes || {},
       dailyLog: parsed.dailyLog || {},
+      checkIns: parsed.checkIns || {},
       scoreHistory: parsed.scoreHistory || {}
     };
   } catch (err) {
@@ -366,7 +372,98 @@ export function saveNote(state, itemId, text) {
   saveState(state);
 }
 
-export function calculateStreak(dailyLog) {
+/**
+ * Custom Vocabulary Bank Management
+ */
+export function addCustomWord(
+  state,
+  { word, pos = 'n.', phonetic = '', level = 'gold', theme = 'office', meaning, example = '', translation = '', collocations = [], tip = '' }
+) {
+  const cleanWord = String(word || '').trim();
+  const cleanMeaning = String(meaning || '').trim();
+  if (!cleanWord || !cleanMeaning) return null;
+
+  if (!state.customWords) state.customWords = {};
+  const id = `v-usr-${cleanWord.toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now().toString(36).slice(-4)}`;
+  const parsedCols = Array.isArray(collocations)
+    ? collocations.filter(Boolean)
+    : String(collocations || '')
+        .split(/[／/,，;]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+  const item = {
+    id,
+    word: cleanWord,
+    phonetic: String(phonetic || '').trim() || '/—/',
+    pos: String(pos || 'n.').trim(),
+    level: level === 'foundation' ? 'foundation' : 'gold',
+    theme: theme || 'office',
+    meaning: cleanMeaning,
+    collocations: parsedCols.length ? parsedCols : [cleanWord],
+    synonyms: '',
+    example: String(example || '').trim() || `Please review the usage of "${cleanWord}" in business contexts.`,
+    translation: String(translation || '').trim() || `請留意「${cleanMeaning}」於商務情境中之用法。`,
+    tip: String(tip || '').trim() || '個人自建重點單字',
+    custom: true,
+    deleted: false,
+    updatedAt: Date.now()
+  };
+
+  state.customWords[id] = item;
+  saveState(state);
+  return item;
+}
+
+export function batchImportCustomWords(state, rawText) {
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let added = 0;
+  for (const line of lines) {
+    // Supports formats like: "word | pos | meaning | example" or "word - meaning" or "word, meaning" or "word\tmeaning"
+    const parts = line.includes('|')
+      ? line.split('|').map((s) => s.trim())
+      : line.includes('\t')
+        ? line.split('\t').map((s) => s.trim())
+        : line.split(/\s+[-—:：,]\s+/).map((s) => s.trim());
+
+    if (parts.length >= 3) {
+      const res = addCustomWord(state, {
+        word: parts[0],
+        pos: parts[1] || 'n.',
+        meaning: parts[2],
+        example: parts[3] || ''
+      });
+      if (res) added += 1;
+    } else if (parts.length === 2) {
+      const res = addCustomWord(state, {
+        word: parts[0],
+        meaning: parts[1]
+      });
+      if (res) added += 1;
+    }
+  }
+  return added;
+}
+
+export function deleteCustomWord(state, wordId) {
+  if (!state.customWords || !state.customWords[wordId]) return false;
+  state.customWords[wordId] = {
+    ...state.customWords[wordId],
+    deleted: true,
+    updatedAt: Date.now()
+  };
+  saveState(state);
+  return true;
+}
+
+/**
+ * Daily Check-in & Streak System (with Make-up Check-in Cards & Milestones)
+ */
+export function calculateStreak(dailyLog = {}, checkIns = {}) {
   let streak = 0;
   const cursor = new Date();
   for (let i = 0; i < 365; i++) {
@@ -374,17 +471,88 @@ export function calculateStreak(dailyLog) {
     const m = String(cursor.getMonth() + 1).padStart(2, '0');
     const d = String(cursor.getDate()).padStart(2, '0');
     const key = `${y}-${m}-${d}`;
-    const entry = dailyLog[key];
-    const active = entry && (entry.wordsReviewed > 0 || entry.questionsAnswered > 0);
+    const entry = dailyLog?.[key];
+    const checked = checkIns?.[key]?.checkedIn;
+    const active = Boolean(checked || (entry && (entry.wordsReviewed > 0 || entry.questionsAnswered > 0)));
     if (active) {
       streak += 1;
     } else if (i > 0) {
-      // Allow today to be 0 so far without breaking yesterday's streak
       break;
     }
     cursor.setDate(cursor.getDate() - 1);
   }
   return streak;
+}
+
+export function getCheckInSummary(state) {
+  const checkIns = state.checkIns || {};
+  const todayKey = getTodayKey();
+  const checkedInToday = Boolean(checkIns[todayKey]?.checkedIn);
+
+  // Consecutive check-in stamp streak
+  let checkInStreak = 0;
+  const cursor = new Date();
+  for (let i = 0; i < 365; i++) {
+    const y = cursor.getFullYear();
+    const m = String(cursor.getMonth() + 1).padStart(2, '0');
+    const d = String(cursor.getDate()).padStart(2, '0');
+    const key = `${y}-${m}-${d}`;
+    if (checkIns[key]?.checkedIn) {
+      checkInStreak += 1;
+    } else if (i > 0) {
+      break;
+    }
+    cursor.setDate(cursor.getDate() - 1);
+  }
+
+  const allEntries = Object.entries(checkIns).filter(([, v]) => v && v.checkedIn);
+  const totalCheckIns = allEntries.length;
+  const realCheckIns = allEntries.filter(([, v]) => !v.isMakeup).length;
+  const usedMakeups = allEntries.filter(([, v]) => v.isMakeup).length;
+  // Starter 1 make-up card + 1 earned per 7 real check-ins
+  const earnedMakeups = 1 + Math.floor(realCheckIns / 7);
+  const makeupCardsLeft = Math.max(0, earnedMakeups - usedMakeups);
+
+  const milestones = [
+    { days: 3, title: '3 天熱身起步', icon: '🌱', unlocked: checkInStreak >= 3 || totalCheckIns >= 3 },
+    { days: 7, title: '7 天滿週學霸', icon: '🔥', unlocked: checkInStreak >= 7 || totalCheckIns >= 7 },
+    { days: 14, title: '14 天雙週鐵人', icon: '⚡', unlocked: checkInStreak >= 14 || totalCheckIns >= 14 },
+    { days: 21, title: '21 天習慣內化', icon: '💎', unlocked: checkInStreak >= 21 || totalCheckIns >= 21 },
+    { days: 30, title: '30 天金證傳奇', icon: '👑', unlocked: checkInStreak >= 30 || totalCheckIns >= 30 }
+  ];
+
+  return {
+    todayKey,
+    checkedInToday,
+    todayRecord: checkIns[todayKey] || null,
+    checkInStreak,
+    totalCheckIns,
+    makeupCardsLeft,
+    milestones
+  };
+}
+
+export function performDailyCheckIn(
+  state,
+  { dateKey = getTodayKey(), mood = '🔥 狀態絕佳', note = '', isMakeup = false } = {}
+) {
+  if (!state.checkIns) state.checkIns = {};
+  const logEntry = normalizeDailyEntry(state.dailyLog?.[dateKey]);
+  const est = estimateToeicScore(state);
+
+  state.checkIns[dateKey] = {
+    checkedIn: true,
+    mood: String(mood || '🔥 狀態絕佳'),
+    note: String(note || '').trim(),
+    wordsSnap: logEntry.wordsReviewed,
+    questionsSnap: logEntry.questionsAnswered,
+    scoreSnap: est.score || null,
+    isMakeup: Boolean(isMakeup),
+    updatedAt: Date.now()
+  };
+
+  saveState(state);
+  return state.checkIns[dateKey];
 }
 
 export function estimateToeicScore(state) {
@@ -472,17 +640,19 @@ export function mergeStates(local, remote) {
     updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0, Date.now()),
     prefs: mergedPrefs,
     srs: {},
+    customWords: {},
     questionStats: {},
     mistakes: {},
     savedWords: {},
     savedQuestions: {},
     notes: {},
     dailyLog: {},
+    checkIns: {},
     scoreHistory: {}
   };
 
   // Merge keyed objects with .updatedAt
-  for (const field of ['srs', 'questionStats', 'mistakes', 'notes', 'scoreHistory']) {
+  for (const field of ['srs', 'customWords', 'questionStats', 'mistakes', 'notes', 'checkIns', 'scoreHistory']) {
     const a = local[field] || {};
     const b = remote[field] || {};
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]);

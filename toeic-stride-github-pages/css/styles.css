@@ -2409,6 +2409,238 @@ textarea:focus-visible {
 }
 
 /* ==========================================================================
+   Daily Check-in System (Home Check-in Card, Monthly Calendar & Stamp Card)
+   ========================================================================== */
+.checkin-header-btn.checked-today {
+  background: var(--gold-soft);
+  color: var(--gold-text);
+  border-color: var(--border-strong);
+}
+
+.checkin-home-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 1.05rem 1.25rem;
+  margin-bottom: 1.25rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.checkin-home-card.is-checked {
+  background: var(--bg-paper-doc);
+}
+
+.checkin-streak-badge {
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  background: var(--gold-soft);
+  color: var(--gold-text);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  line-height: 1.1;
+  flex-shrink: 0;
+}
+
+.checkin-streak-num {
+  font-size: 1.05rem;
+  font-weight: 800;
+}
+
+.checkin-streak-lbl {
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+
+.checkin-modal-panel {
+  max-width: 580px;
+}
+
+.checkin-stamp-box {
+  background: var(--hero-bg);
+  color: #ffffff;
+  border-radius: var(--radius-md);
+  padding: 1.15rem 1.25rem;
+  margin-bottom: 1rem;
+}
+
+.mood-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.55rem 0;
+}
+
+.mood-chip {
+  padding: 0.3rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.77rem;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  transition: all 0.14s ease;
+}
+
+.mood-chip.active {
+  background: #f5b942;
+  color: #101d36;
+  border-color: #f5b942;
+  font-weight: 700;
+}
+
+.cal-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.55rem;
+}
+
+.cal-weekdays,
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.cal-weekdays span {
+  text-align: center;
+  font-size: 0.73rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding-bottom: 0.2rem;
+}
+
+.cal-day {
+  min-height: 44px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  position: relative;
+  padding: 0.2rem;
+}
+
+.cal-day.empty {
+  background: transparent;
+}
+
+.cal-day.is-today {
+  border-color: var(--brand-navy);
+  color: var(--brand-navy);
+  font-weight: 800;
+}
+
+.cal-day.is-checked {
+  background: var(--success-soft);
+  color: var(--success);
+  font-weight: 800;
+}
+
+.cal-day.can-makeup {
+  cursor: pointer;
+  border: 1px dashed var(--gold-accent);
+}
+
+.cal-day.can-makeup:hover {
+  background: var(--gold-soft);
+  color: var(--gold-text);
+}
+
+.cal-stamp-mark {
+  font-size: 0.66rem;
+  line-height: 1;
+  margin-top: 0.1rem;
+}
+
+.milestone-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.4rem;
+  margin-top: 0.9rem;
+}
+
+.milestone-badge {
+  text-align: center;
+  padding: 0.5rem 0.25rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  opacity: 0.48;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.milestone-badge.unlocked {
+  opacity: 1;
+  background: var(--gold-soft);
+  color: var(--gold-text);
+  border-color: var(--border-strong);
+  font-weight: 700;
+}
+
+/* ==========================================================================
+   Vocabulary Bank & Wordbooks Bookshelf
+   ========================================================================== */
+.wordbook-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.8rem;
+  margin-bottom: 1.2rem;
+}
+
+.wordbook-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 1.05rem 1.15rem;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.75rem;
+  transition: all 0.16s var(--ease-out);
+}
+
+.wordbook-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.wordbook-card.is-selected {
+  background: var(--bg-paper-doc);
+  border-color: var(--brand-navy);
+  box-shadow: var(--shadow-md);
+}
+
+.active-book-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.7rem;
+  border-radius: 999px;
+  background: var(--brand-navy-soft);
+  color: var(--brand-navy);
+  font-size: 0.79rem;
+  font-weight: 700;
+}
+
+/* ==========================================================================
    Tablet & Desktop Responsive Breakpoints
    ========================================================================== */
 @media (min-width: 640px) {
@@ -2417,7 +2649,8 @@ textarea:focus-visible {
   }
 
   .vocab-grid,
-  .vocab-quiz-options {
+  .vocab-quiz-options,
+  .wordbook-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
