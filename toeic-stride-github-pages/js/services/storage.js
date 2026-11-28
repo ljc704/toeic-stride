@@ -47,6 +47,27 @@ export function getTodayProgress(state) {
   return normalizeDailyEntry(state.dailyLog?.[getTodayKey()]);
 }
 
+export const DEFAULT_VOCAB_PRACTICE_PREFS = {
+  format: 'flashcard',   // 'flashcard' (SRS 記憶卡) | 'choice' (不限時四選一測驗)
+  direction: 'en-zh',    // 'en-zh' (看英文想中文) | 'zh-en' (看中文想英文)
+  order: 'random',       // 'random' (隨機不重複) | 'sequential' (依詞庫順序)
+  scope: 'all',          // 'all' | 'unseen' | 'due' | 'saved'
+  pos: 'all',            // 'all' | 'n.' | 'v.' | 'adj.' | 'adv.'
+  autoSpeak: true        // true | false
+};
+
+export function sanitizeVocabPractice(raw = {}) {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_VOCAB_PRACTICE_PREFS };
+  return {
+    format: raw.format === 'choice' ? 'choice' : 'flashcard',
+    direction: raw.direction === 'zh-en' ? 'zh-en' : 'en-zh',
+    order: raw.order === 'sequential' ? 'sequential' : 'random',
+    scope: ['all', 'unseen', 'due', 'saved'].includes(raw.scope) ? raw.scope : 'all',
+    pos: ['all', 'n.', 'v.', 'adj.', 'adv.'].includes(raw.pos) ? raw.pos : 'all',
+    autoSpeak: raw.autoSpeak !== undefined ? Boolean(raw.autoSpeak) : true
+  };
+}
+
 export const PRO_SERIAL_CODE = 'ljc.704';
 
 export function createDefaultState() {
@@ -59,6 +80,7 @@ export function createDefaultState() {
       themeMode: 'light',    // 'light' | 'dark'
       targetScore: 860,      // 400..990
       activeWordbook: 'all', // wordbook deck id
+      vocabPractice: { ...DEFAULT_VOCAB_PRACTICE_PREFS },
       proUnlocked: false,    // unlocked via PRO_SERIAL_CODE
       proActivatedAt: 0,
       dailyTargets: { ...DEFAULT_DAILY_TARGETS }
@@ -167,6 +189,7 @@ export function loadState() {
       ...(parsed.prefs || {}),
       targetScore: sanitizeTargetScore(parsed.prefs?.targetScore),
       activeWordbook: parsed.prefs?.activeWordbook || 'all',
+      vocabPractice: sanitizeVocabPractice(parsed.prefs?.vocabPractice),
       proUnlocked: Boolean(parsed.prefs?.proUnlocked),
       proActivatedAt: Number(parsed.prefs?.proActivatedAt) || 0,
       dailyTargets: sanitizeTargets(parsed.prefs?.dailyTargets)
@@ -202,6 +225,15 @@ export function saveState(state) {
   } catch (err) {
     console.error('Failed to save state:', err);
   }
+}
+
+export function updateVocabPracticePrefs(state, patch = {}) {
+  state.prefs.vocabPractice = sanitizeVocabPractice({
+    ...(state.prefs?.vocabPractice || DEFAULT_VOCAB_PRACTICE_PREFS),
+    ...patch
+  });
+  saveState(state);
+  return state.prefs.vocabPractice;
 }
 
 export function updateGoalPrefs(state, { targetScore } = {}) {
@@ -621,6 +653,11 @@ export function mergeStates(local, remote) {
   mergedPrefs.proUnlocked = Boolean(local.prefs?.proUnlocked || remote.prefs?.proUnlocked);
   mergedPrefs.proActivatedAt = Math.max(Number(local.prefs?.proActivatedAt) || 0, Number(remote.prefs?.proActivatedAt) || 0);
   mergedPrefs.targetScore = sanitizeTargetScore(mergedPrefs.targetScore);
+  mergedPrefs.vocabPractice = sanitizeVocabPractice(
+    remoteNewer
+      ? { ...(local.prefs?.vocabPractice || {}), ...(remote.prefs?.vocabPractice || {}) }
+      : { ...(remote.prefs?.vocabPractice || {}), ...(local.prefs?.vocabPractice || {}) }
+  );
   mergedPrefs.dailyTargets = sanitizeTargets(
     remoteNewer
       ? { ...(local.prefs?.dailyTargets || {}), ...(remote.prefs?.dailyTargets || {}) }

@@ -24,7 +24,9 @@ import {
   updateDailyTarget,
   applyRoutinePreset,
   updateGoalPrefs,
+  updateVocabPracticePrefs,
   DEFAULT_DAILY_TARGETS,
+  DEFAULT_VOCAB_PRACTICE_PREFS,
   ROUTINE_PRESETS,
   needsPlacementTest,
   completePlacementTest,
@@ -236,11 +238,14 @@ const ui = {
   placementOpen: false,
   placement: { stage: 'intro', idx: 0, questionIds: [], answers: {}, elapsed: {}, summary: null },
 
-  // Standard Vocab Bank UI ('books' | 'glossary' | 'srs')
+  // Standard Vocab Bank & Practice Session UI ('books' | 'glossary' | 'srs')
   vocabMode: 'books',
   vocabSearch: '',
   vocabFilter: 'all',           // 'all' | 'unseen' | 'learning' | 'mastered' | 'saved'
   vocabPosFilter: 'all',        // 'all' | 'n.' | 'v.' | 'adj.' | 'adv.'
+  vocabDeckOrder: {},           // sig -> shuffled wordId[]
+  vocabGoalDismissedCount: -1,
+  editingStripTarget: false,
   customWordTab: 'single',      // 'single' | 'batch'
   cwWord: '',
   cwPos: 'v.',
@@ -255,6 +260,7 @@ const ui = {
   speedTimerHandle: null,
   speedDeadlineTs: 0,
   speedStartTs: 0,
+  speedPausedRemainMs: null,
 
   // Reading UI
   readingPart: 'part5',         // 'part5' | 'part6' | 'part7'
@@ -377,6 +383,8 @@ function svgIcon(name, size = 14) {
       return `<svg ${attrs}><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
     case 'shield-check':
       return `<svg ${attrs}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`;
+    case 'shuffle':
+      return `<svg ${attrs}><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>`;
     case 'sun':
       return `<svg ${attrs}><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
     case 'moon':
@@ -387,13 +395,14 @@ function svgIcon(name, size = 14) {
 }
 
 // Bespoke Custom Popover Dropdown Menu Renderer (Replaces all native <select>)
-function renderCustomMenu({ menuId, kicker = '', currentValue, options = [], variant = 'default', block = false, ariaLabel = '' }) {
+function renderCustomMenu({ menuId, kicker = '', currentValue, options = [], variant = 'default', block = false, align = 'left', ariaLabel = '' }) {
   const isOpen = ui.openMenuId === menuId;
   const activeOpt = options.find((o) => String(o.value) === String(currentValue)) || options[0] || { label: '', value: '' };
   const cls = [
     'cmenu',
     variant === 'hero' ? 'cmenu--hero' : '',
     block ? 'cmenu--block' : '',
+    align === 'right' ? 'cmenu--right' : '',
     isOpen ? 'is-open' : ''
   ].filter(Boolean).join(' ');
 
@@ -449,13 +458,16 @@ function renderCustomMenu({ menuId, kicker = '', currentValue, options = [], var
 function showToast(message) {
   const container = document.getElementById('toast-container');
   if (!container) return;
+  while (container.firstElementChild) {
+    container.firstElementChild.remove();
+  }
   const el = document.createElement('div');
   el.className = 'toast';
   el.textContent = stripEmoji(message);
   container.appendChild(el);
   setTimeout(() => {
     el.remove();
-  }, 2800);
+  }, 2400);
 }
 
 function applyThemeMode() {
@@ -513,6 +525,21 @@ function getVocabById(id) {
   return STATIC_VOCAB_MAP.get(id) || null;
 }
 
+function doesPosMatch(itemPos, filterPos) {
+  if (!filterPos || filterPos === 'all') return true;
+  return String(itemPos || '')
+    .split('/')
+    .map((s) => s.trim())
+    .includes(filterPos);
+}
+
+function getVocabPracticePrefs() {
+  return {
+    ...DEFAULT_VOCAB_PRACTICE_PREFS,
+    ...(state.prefs?.vocabPractice || {})
+  };
+}
+
 function getWordsForBook(bookId = 'all') {
   const all = getAllVocabList();
   if (!bookId || bookId === 'all') return all;
@@ -525,15 +552,68 @@ function getWordsForBook(bookId = 'all') {
   return all.filter((w) => w.theme === bookId);
 }
 
-function getActiveWordbookPool() {
+function getActiveWordbookPool({ fallbackWhenEmpty = false } = {}) {
   const bookId = state.prefs.activeWordbook || 'all';
   const list = getWordsForBook(bookId);
-  return list.length > 0 ? list : getAllVocabList();
+  if (list.length > 0) return list;
+  return fallbackWhenEmpty ? getAllVocabList() : [];
 }
 
-function getDueVocabQueue(customPool = null) {
+function invalidateVocabPracticeSession({ reshuffle = false } = {}) {
+  ui.currentCardId = null;
+  ui.cardFlipped = false;
+  ui.vocabQuiz = null;
+  ui.commuteWordId = null;
+  ui.speedPausedRemainMs = null;
+  if (reshuffle) {
+    ui.vocabDeckOrder = {};
+  }
+}
+
+function orderVocabBucket(items, sigKey, orderMode, forceReshuffle = false) {
+  if (orderMode === 'sequential' || items.length <= 1) return items;
+  const itemMap = new Map(items.map((w) => [w.id, w]));
+  const cached = ui.vocabDeckOrder[sigKey];
+  if (!forceReshuffle && Array.isArray(cached) && cached.length > 0) {
+    const kept = [];
+    const seen = new Set();
+    for (const id of cached) {
+      if (itemMap.has(id)) {
+        kept.push(itemMap.get(id));
+        seen.add(id);
+      }
+    }
+    const fresh = items.filter((w) => !seen.has(w.id));
+    const combined = fresh.length > 0 ? [...kept, ...shuffleArray(fresh)] : kept;
+    ui.vocabDeckOrder[sigKey] = combined.map((w) => w.id);
+    return combined;
+  }
+  const shuffled = shuffleArray(items);
+  ui.vocabDeckOrder[sigKey] = shuffled.map((w) => w.id);
+  return shuffled;
+}
+
+function getDueVocabQueue(options = null) {
   const now = Date.now();
-  const pool = customPool || getActiveWordbookPool();
+  const isCustomArray = Array.isArray(options);
+  const applyPracticeFilters = !isCustomArray && Boolean(options?.applyPracticeFilters);
+  const forceReshuffle = !isCustomArray && Boolean(options?.forceReshuffle);
+
+  const bookId = state.prefs.activeWordbook || 'all';
+  const rawPool = isCustomArray ? options : getActiveWordbookPool({ fallbackWhenEmpty: false });
+  const vp = getVocabPracticePrefs();
+
+  const pool = applyPracticeFilters
+    ? rawPool.filter((v) => {
+        if (!doesPosMatch(v.pos, vp.pos)) return false;
+        const rec = state.srs[v.id];
+        if (vp.scope === 'unseen') return !rec;
+        if (vp.scope === 'due') return Boolean(rec && (rec.dueAt <= now || rec.interval < 7));
+        if (vp.scope === 'saved') return isBookmarked(state.savedWords, v.id);
+        return true;
+      })
+    : rawPool;
+
   const due = [];
   const unseen = [];
   const upcoming = [];
@@ -550,10 +630,16 @@ function getDueVocabQueue(customPool = null) {
   }
 
   upcoming.sort((a, b) => a.dueAt - b.dueAt);
+  const orderMode = vp.order || 'random';
+  const baseSig = `${bookId}|${applyPracticeFilters ? vp.scope : 'all'}|${applyPracticeFilters ? vp.pos : 'all'}`;
+  const orderedDue = orderVocabBucket(due, `${baseSig}|due`, orderMode, forceReshuffle);
+  const orderedUnseen = orderVocabBucket(unseen, `${baseSig}|unseen`, orderMode, forceReshuffle);
+
   return {
+    bookTotal: rawPool.length,
     dueCount: due.length,
     unseenCount: unseen.length,
-    queue: [...due, ...unseen, ...upcoming.map((x) => x.v)]
+    queue: [...orderedDue, ...orderedUnseen, ...upcoming.map((x) => x.v)]
   };
 }
 
@@ -619,6 +705,10 @@ function isProCommuteMode() {
   return ui.route === 'pro' && ui.proView === 'vocab-commute';
 }
 
+function isStandardChoiceVocabMode() {
+  return ui.route === 'vocab' && ui.vocabMode === 'srs' && getVocabPracticePrefs().format === 'choice';
+}
+
 function isReadingExamProActive() {
   return ui.route === 'pro' && ui.proView === 'reading-exam';
 }
@@ -628,17 +718,50 @@ function stopSpeedQuizTimer() {
     clearInterval(ui.speedTimerHandle);
     ui.speedTimerHandle = null;
   }
+  ui.speedPausedRemainMs = null;
 }
 
-function startSpeedQuizTimer() {
-  stopSpeedQuizTimer();
+function pauseSpeedQuizTimer() {
+  if (!isProSpeedMode() || !ui.vocabQuiz || ui.vocabQuiz.chosenIdx !== null || ui.vocabQuiz.timedOut) return;
+  if (ui.speedTimerHandle) {
+    ui.speedPausedRemainMs = Math.max(300, ui.speedDeadlineTs - Date.now());
+    clearInterval(ui.speedTimerHandle);
+    ui.speedTimerHandle = null;
+  }
+}
+
+function resumeSpeedQuizTimer() {
+  if (!isProSpeedMode() || !ui.vocabQuiz || ui.vocabQuiz.chosenIdx !== null || ui.vocabQuiz.timedOut) return;
+  if (ui.openMenuId) return;
+  const anyModalOpen = ['custom-word-modal', 'sync-modal', 'reset-modal'].some((id) => {
+    const el = document.getElementById(id);
+    return Boolean(el && !el.hidden);
+  });
+  if (anyModalOpen) return;
+  if (!ui.speedTimerHandle) {
+    startSpeedQuizTimer(ui.speedPausedRemainMs);
+  }
+}
+
+function startSpeedQuizTimer(resumeMs = null) {
   const DURATION_MS = 10000;
-  ui.speedStartTs = Date.now();
-  ui.speedDeadlineTs = ui.speedStartTs + DURATION_MS;
+  if (ui.speedTimerHandle) {
+    clearInterval(ui.speedTimerHandle);
+    ui.speedTimerHandle = null;
+  }
+  const initialRemain = Number.isFinite(resumeMs) && resumeMs > 0 ? Math.min(DURATION_MS, resumeMs) : DURATION_MS;
+  ui.speedPausedRemainMs = null;
+  const alreadyElapsed = DURATION_MS - initialRemain;
+  ui.speedStartTs = Date.now() - alreadyElapsed;
+  ui.speedDeadlineTs = Date.now() + initialRemain;
 
   ui.speedTimerHandle = setInterval(() => {
     if (!isProSpeedMode() || !ui.vocabQuiz || ui.vocabQuiz.chosenIdx !== null || ui.vocabQuiz.timedOut) {
       stopSpeedQuizTimer();
+      return;
+    }
+    if (ui.openMenuId) {
+      pauseSpeedQuizTimer();
       return;
     }
     const remain = Math.max(0, ui.speedDeadlineTs - Date.now());
@@ -973,13 +1096,14 @@ function renderRoutineStrip(viewingKey) {
   const thisStep = routine.steps.find((s) => s.key === viewingKey);
 
   let handoffHtml = '';
-  if (thisStep && thisStep.done && !thisStep.skipped) {
+  if (thisStep && thisStep.done && !thisStep.skipped && ui.vocabGoalDismissedCount !== (viewingKey === 'vocab' ? thisStep.target : -99)) {
     if (routine.allDone) {
       handoffHtml = `
         <div class="routine-handoff-bar" id="routine-handoff-banner">
           <span>今日四步驟已全數通關達標！</span>
           <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
-            <button class="btn btn-primary btn-sm" data-action="go-route" data-route="home">返回今日計畫 →</button>
+            ${viewingKey === 'vocab' ? `<button type="button" class="btn btn-secondary btn-sm" data-action="extend-vocab-target" data-add="10">再加練 +10 字</button>` : ''}
+            <button type="button" class="btn btn-primary btn-sm" data-action="go-route" data-route="home">返回今日計畫 →</button>
           </div>
         </div>
       `;
@@ -987,13 +1111,65 @@ function renderRoutineStrip(viewingKey) {
       handoffHtml = `
         <div class="routine-handoff-bar" id="routine-handoff-banner">
           <span>第 ${thisStep.num} 步「${esc(thisStep.title)}」已達標（${esc(thisStep.progressText)}）</span>
-          <button id="btn-next-routine-step" class="btn btn-primary btn-sm" data-action="go-routine-step" data-step="${routine.currentStep.key}">
-            下一步：第 ${routine.currentStep.num} 步・${esc(routine.currentStep.title)} →
-          </button>
+          <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+            ${viewingKey === 'vocab' ? `<button type="button" class="btn btn-secondary btn-sm" data-action="extend-vocab-target" data-add="10">再加練 +10 字</button>` : ''}
+            <button type="button" id="btn-next-routine-step" class="btn btn-primary btn-sm" data-action="go-routine-step" data-step="${routine.currentStep.key}">
+              下一步：第 ${routine.currentStep.num} 步・${esc(routine.currentStep.title)} →
+            </button>
+          </div>
         </div>
       `;
     }
   }
+
+  const inlineTargetEditorHtml = ui.editingStripTarget && thisStep ? `
+    <div class="strip-inline-target-bar">
+      <span style="font-size:0.8rem; font-weight:700; color:var(--text-primary);">
+        調整今日「${esc(thisStep.title)}」目標題數：
+      </span>
+      <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
+        <div class="target-stepper">
+          <button
+            type="button"
+            class="stepper-btn"
+            data-action="adjust-step-target"
+            data-step="${thisStep.key}"
+            data-delta="-1"
+            ${thisStep.target <= 0 ? 'disabled' : ''}
+          >−</button>
+          <input
+            type="number"
+            min="0"
+            max="99"
+            inputmode="numeric"
+            class="target-num-input"
+            data-step-target-input="${thisStep.key}"
+            value="${thisStep.target}"
+            aria-label="${esc(thisStep.title)}每日目標數量"
+          />
+          <button
+            type="button"
+            class="stepper-btn"
+            data-action="adjust-step-target"
+            data-step="${thisStep.key}"
+            data-delta="1"
+            ${thisStep.target >= 99 ? 'disabled' : ''}
+          >＋</button>
+          <span class="target-unit-label">${esc(thisStep.unit)}</span>
+        </div>
+        ${[5, 10, 20, 30].map((num) => `
+          <button
+            type="button"
+            class="preset-chip ${thisStep.target === num ? 'active' : ''}"
+            data-action="set-step-target-exact"
+            data-step="${thisStep.key}"
+            data-val="${num}"
+          >${num}</button>
+        `).join('')}
+        <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-strip-target">完成</button>
+      </div>
+    </div>
+  ` : '';
 
   return `
     <div class="routine-strip" aria-label="每日學習步驟進度列">
@@ -1002,6 +1178,7 @@ function renderRoutineStrip(viewingKey) {
           ${routine.steps.map((s, idx) => `
             ${idx > 0 ? '<span class="strip-arrow" aria-hidden="true">→</span>' : ''}
             <button
+              type="button"
               class="strip-step-pill ${s.done ? 'is-done' : ''} ${s.key === viewingKey ? 'is-viewing' : ''}"
               data-action="go-routine-step"
               data-step="${s.key}"
@@ -1013,10 +1190,16 @@ function renderRoutineStrip(viewingKey) {
             </button>
           `).join('')}
         </div>
-        <button class="btn btn-ghost btn-sm" data-action="go-route" data-route="home" title="返回首頁調整每日題數目標">
-          調整目標
+        <button
+          type="button"
+          class="btn ${ui.editingStripTarget ? 'btn-secondary' : 'btn-ghost'} btn-sm"
+          data-action="toggle-strip-target"
+          aria-expanded="${ui.editingStripTarget ? 'true' : 'false'}"
+        >
+          ${ui.editingStripTarget ? '收合目標設定' : '調整目標'}
         </button>
       </div>
+      ${inlineTargetEditorHtml}
       ${handoffHtml}
     </div>
   `;
@@ -1862,10 +2045,10 @@ function renderHomeView() {
 }
 
 // ==========================================================================
-// VIEW 2: 標準版單字庫中心 (主題單字書 + 完整單字庫 + SRS 記憶卡)
+// VIEW 2: 標準版單字庫與單字練習中心 (主題單字書 + 完整單字庫 + 單字練習含完整設定面板)
 // ==========================================================================
 function ensureCurrentVocabCard() {
-  const { queue } = getDueVocabQueue();
+  const { queue } = getDueVocabQueue({ applyPracticeFilters: true });
   if (!queue.length) {
     ui.currentCardId = null;
     return null;
@@ -1878,27 +2061,26 @@ function ensureCurrentVocabCard() {
 }
 
 function buildVocabQuizQuestion(excludeWordId = null, autoSpeak = false) {
-  const { queue } = getDueVocabQueue();
+  const { queue } = getDueVocabQueue({ applyPracticeFilters: true });
   if (!queue.length) {
     ui.vocabQuiz = null;
+    stopSpeedQuizTimer();
     return null;
   }
   const target = queue.find((w) => w.id !== excludeWordId) || queue[0];
   const allWords = getAllVocabList();
   const distractorsPool = allWords.filter((w) => w.id !== target.id);
 
-  const samePos = distractorsPool.filter((w) => w.pos === target.pos);
+  const samePos = distractorsPool.filter((w) => doesPosMatch(w.pos, target.pos.split('/')[0]?.trim()));
   const sourcePool = samePos.length >= 3 ? samePos : distractorsPool;
-  const shuffled = [...sourcePool].sort(() => Math.random() - 0.5).slice(0, 3);
+  const shuffled = shuffleArray(sourcePool).slice(0, 3);
 
-  const options = [target, ...shuffled]
-    .sort(() => Math.random() - 0.5)
-    .map((item) => ({
-      id: item.id,
-      word: item.word,
-      pos: item.pos,
-      meaning: item.meaning
-    }));
+  const options = shuffleArray([target, ...shuffled]).map((item) => ({
+    id: item.id,
+    word: item.word,
+    pos: item.pos,
+    meaning: item.meaning
+  }));
 
   ui.vocabQuiz = {
     wordId: target.id,
@@ -1914,6 +2096,7 @@ function buildVocabQuizQuestion(excludeWordId = null, autoSpeak = false) {
 
   if (isProSpeedMode()) {
     startSpeedQuizTimer();
+    if (ui.openMenuId) pauseSpeedQuizTimer();
   } else {
     stopSpeedQuizTimer();
   }
@@ -1936,7 +2119,9 @@ function handleVocabQuizTimeout() {
   reviewVocabCard(state, ui.vocabQuiz.wordId, 1);
   const afterRoutine = computeDailyRoutine();
   const wordObj = getVocabById(ui.vocabQuiz.wordId);
-  if (wordObj) speakText(wordObj.word, { accent: 'random', rate: state.prefs.rate });
+  if (wordObj && getVocabPracticePrefs().autoSpeak) {
+    speakText(wordObj.word, { accent: 'random', rate: state.prefs.rate });
+  }
   renderMain();
   notifyRoutineTransition(beforeRoutine, afterRoutine, 'vocab');
   scheduleBackgroundSync();
@@ -1967,7 +2152,7 @@ function answerVocabQuizChoice(idx) {
   const afterRoutine = computeDailyRoutine();
 
   const wordObj = getVocabById(ui.vocabQuiz.wordId);
-  if (wordObj) {
+  if (wordObj && (isProAudioMode() || getVocabPracticePrefs().autoSpeak)) {
     speakText(wordObj.word, { accent: 'random', rate: state.prefs.rate });
   }
 
@@ -1999,6 +2184,111 @@ function submitAudioSpellCheck(typedValue) {
   scheduleBackgroundSync();
 }
 
+function renderVocabFilterDropdowns({ menuPrefix = 'practice' } = {}) {
+  const activeBookId = state.prefs.activeWordbook || 'all';
+  const vp = getVocabPracticePrefs();
+  const bookCounts = {};
+  for (const b of WORDBOOKS) bookCounts[b.id] = getWordsForBook(b.id).length;
+
+  const bookMenu = renderCustomMenu({
+    menuId: 'glossary-book',
+    kicker: '單字書',
+    currentValue: activeBookId,
+    ariaLabel: '選擇練習單字書範圍',
+    options: WORDBOOKS.map((b) => ({
+      value: b.id,
+      label: b.title,
+      triggerLabel: `${b.title} (${bookCounts[b.id]})`,
+      badge: `${bookCounts[b.id]} 字`
+    }))
+  });
+
+  const scopeMenu = renderCustomMenu({
+    menuId: `${menuPrefix}-scope`,
+    kicker: '範圍',
+    currentValue: vp.scope,
+    ariaLabel: '選擇單字熟悉度篩選範圍',
+    options: [
+      { value: 'all', label: '全部單字（待複習＋新字）', triggerLabel: '全部單字', badge: 'ALL' },
+      { value: 'unseen', label: '僅未學新字', triggerLabel: '僅未學新字', badge: 'NEW' },
+      { value: 'due', label: '待複習／複習中', triggerLabel: '待複習中', badge: 'SRS' },
+      { value: 'saved', label: '僅重點收藏單字', triggerLabel: '重點收藏', badge: 'SAVED' }
+    ]
+  });
+
+  const posMenu = renderCustomMenu({
+    menuId: `${menuPrefix}-pos`,
+    kicker: '詞性',
+    currentValue: vp.pos,
+    ariaLabel: '選擇單字詞性篩選',
+    options: [
+      { value: 'all', label: '全部詞性', badge: 'ALL' },
+      { value: 'n.', label: '名詞', badge: 'n.' },
+      { value: 'v.', label: '動詞', badge: 'v.' },
+      { value: 'adj.', label: '形容詞', badge: 'adj.' },
+      { value: 'adv.', label: '副詞', badge: 'adv.' }
+    ]
+  });
+
+  const rateMenu = renderCustomMenu({
+    menuId: 'listening-rate',
+    kicker: '語速',
+    currentValue: String(state.prefs.rate || 1.0),
+    align: 'right',
+    ariaLabel: '選擇單字發音語速',
+    options: [
+      { value: '0.85', label: '0.85x 清晰慢速', triggerLabel: '0.85x', badge: '0.85x' },
+      { value: '1', label: '1.0x 標準語速', triggerLabel: '1.0x', badge: '1.0x' },
+      { value: '1.15', label: '1.15x 實戰快語速', triggerLabel: '1.15x', badge: '1.15x' }
+    ]
+  });
+
+  return { bookMenu, scopeMenu, posMenu, rateMenu };
+}
+
+function renderEmptyVocabPoolCard({ bookTotal = 0, showProCustomBtn = false } = {}) {
+  const activeBookId = state.prefs.activeWordbook || 'all';
+  const activeBookMeta = WORDBOOKS.find((b) => b.id === activeBookId) || WORDBOOKS[0];
+  const vp = getVocabPracticePrefs();
+  const hasSubFilter = vp.scope !== 'all' || vp.pos !== 'all';
+
+  return `
+    <div class="surface-card" style="max-width:680px; margin:0 auto; text-align:center; padding:1.6rem 1.4rem;">
+      <span class="tag tag-gold" style="margin-bottom:0.5rem;">目前篩選條件無符合單字</span>
+      <h2 style="margin:0 0 0.45rem; font-size:1.12rem; font-weight:800;">
+        「${esc(activeBookMeta.title)}」在此練習設定下共有 0 個單字
+      </h2>
+      <p style="margin:0 0 1.1rem; font-size:0.85rem; color:var(--text-secondary); line-height:1.55;">
+        ${bookTotal === 0
+          ? '此單字冊目前尚未加入任何收藏或自訂生字。您可以先切換回全題庫總詞庫，或前往單字庫收藏重點單字。'
+          : '目前設定的「範圍」或「詞性」篩選條件在此單字書中暫無符合項目（例如尚無待複習或收藏單字）。'}
+      </p>
+      <div style="display:flex; justify-content:center; gap:0.55rem; flex-wrap:wrap;">
+        ${hasSubFilter && bookTotal > 0 ? `
+          <button type="button" class="btn btn-primary btn-sm" data-action="reset-vocab-practice-filters" data-reset-book="0">
+            重設範圍與詞性篩選（恢復 ${bookTotal} 字）
+          </button>
+        ` : ''}
+        ${activeBookId !== 'all' ? `
+          <button type="button" class="btn btn-primary btn-sm" data-action="reset-vocab-practice-filters" data-reset-book="1">
+            切換回全題庫總詞庫（${getAllVocabList().length} 字）
+          </button>
+        ` : ''}
+        ${ui.route === 'vocab' ? `
+          <button type="button" class="btn btn-secondary btn-sm" data-action="set-vocab-mode" data-mode="glossary">
+            前往完整單字庫挑選收藏
+          </button>
+        ` : ''}
+        ${showProCustomBtn ? `
+          <button type="button" class="btn btn-secondary btn-sm" data-action="open-custom-word-modal">
+            ${svgIcon('plus', 13)} 新增自訂生字
+          </button>
+        ` : ''}
+      </div>
+    </div>
+  `;
+}
+
 function renderVocabView() {
   if (!['books', 'glossary', 'srs'].includes(ui.vocabMode)) {
     ui.vocabMode = 'books';
@@ -2006,21 +2296,23 @@ function renderVocabView() {
   const allVocab = getAllVocabList();
   const activeBookId = state.prefs.activeWordbook || 'all';
   const activeBookMeta = WORDBOOKS.find((b) => b.id === activeBookId) || WORDBOOKS[0];
-  const { dueCount, unseenCount, queue } = getDueVocabQueue();
+  const bookStats = getDueVocabQueue({ applyPracticeFilters: false });
+  const practiceQueueInfo = getDueVocabQueue({ applyPracticeFilters: true });
+  const vp = getVocabPracticePrefs();
 
   const headerHtml = `
     ${renderRoutineStrip('vocab')}
     <div class="page-title-row">
       <div>
-        <h1 class="page-heading">Step 1 · 多益單字庫與 SRS 記憶中心</h1>
+        <h1 class="page-heading">Step 1 · 多益單字庫與記憶練習中心</h1>
         <p class="page-subheading">
-          總詞庫 <strong>${allVocab.length}</strong> 字 · 目前選用「<strong>${esc(activeBookMeta.title)}</strong>」（待複習 ${dueCount} · 新字 ${unseenCount}）
+          總詞庫 <strong>${allVocab.length}</strong> 字 · 目前選用「<strong>${esc(activeBookMeta.title)}</strong>」（待複習 ${bookStats.dueCount} · 新字 ${bookStats.unseenCount}）
         </p>
       </div>
       <div class="segmented-tabs" role="tablist">
-        <button id="tab-vocab-books" class="seg-btn ${ui.vocabMode === 'books' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="books">主題單字書</button>
-        <button id="tab-vocab-glossary" class="seg-btn ${ui.vocabMode === 'glossary' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="glossary">完整單字庫</button>
-        <button id="tab-vocab-srs" class="seg-btn ${ui.vocabMode === 'srs' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="srs">SRS 記憶卡</button>
+        <button type="button" id="tab-vocab-books" class="seg-btn ${ui.vocabMode === 'books' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="books">主題單字書</button>
+        <button type="button" id="tab-vocab-glossary" class="seg-btn ${ui.vocabMode === 'glossary' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="glossary">完整單字庫</button>
+        <button type="button" id="tab-vocab-srs" class="seg-btn ${ui.vocabMode === 'srs' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="srs">單字練習</button>
       </div>
     </div>
   `;
@@ -2058,11 +2350,11 @@ function renderVocabView() {
                 </div>
 
                 <div style="display:flex; gap:0.45rem; flex-wrap:wrap; justify-content:flex-end;">
-                  <button class="btn btn-secondary btn-sm" data-action="browse-wordbook" data-book="${book.id}" ${total === 0 && book.id !== 'custom_saved' ? 'disabled' : ''}>
+                  <button type="button" class="btn btn-secondary btn-sm" data-action="browse-wordbook" data-book="${book.id}" ${total === 0 && book.id !== 'custom_saved' ? 'disabled' : ''}>
                     檢視詞表 (${total})
                   </button>
-                  <button class="btn btn-primary btn-sm" data-action="study-wordbook" data-book="${book.id}" data-target-mode="srs" ${total === 0 ? 'disabled' : ''}>
-                    ${isSelected ? '繼續背此冊' : '選此冊背單字'}
+                  <button type="button" class="btn btn-primary btn-sm" data-action="study-wordbook" data-book="${book.id}" data-target-mode="srs" ${total === 0 ? 'disabled' : ''}>
+                    ${isSelected ? '進入練習此冊' : '選此冊背單字'}
                   </button>
                 </div>
               </article>
@@ -2083,7 +2375,7 @@ function renderVocabView() {
       if (ui.vocabFilter === 'learning' && (!srs || srs.interval >= 3)) return false;
       if (ui.vocabFilter === 'mastered' && (!srs || srs.interval < 3)) return false;
       if (ui.vocabFilter === 'saved' && !isBookmarked(state.savedWords, v.id)) return false;
-      if (ui.vocabPosFilter !== 'all' && v.pos !== ui.vocabPosFilter) return false;
+      if (!doesPosMatch(v.pos, ui.vocabPosFilter)) return false;
 
       if (!keyword) return true;
       return (
@@ -2151,14 +2443,15 @@ function renderVocabView() {
               { id: 'mastered', label: '已熟記' },
               { id: 'saved', label: '重點收藏' }
             ].map((f) => `
-              <button class="preset-chip ${ui.vocabFilter === f.id ? 'active' : ''}" data-action="set-vocab-filter" data-filter="${f.id}">${f.label}</button>
+              <button type="button" class="preset-chip ${ui.vocabFilter === f.id ? 'active' : ''}" data-action="set-vocab-filter" data-filter="${f.id}">${f.label}</button>
             `).join('')}
           </div>
         </div>
 
         ${list.length === 0 ? `
-          <div class="surface-card">
-            目前此分類沒有符合條件的單字。您可以切換回「ETS 多益全題庫總詞庫」檢視全部詞彙。
+          <div class="surface-card" style="display:flex; align-items:center; justify-content:space-between; gap:0.8rem; flex-wrap:wrap;">
+            <span>目前此分類沒有符合條件的單字。您可以清除搜尋篩選或切換回全題庫總詞庫。</span>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="reset-glossary-filters">清除篩選並顯示全部</button>
           </div>
         ` : `
           <div class="vocab-grid">
@@ -2175,10 +2468,10 @@ function renderVocabView() {
                       <span class="tag tag-part">${esc(statusText)}</span>
                     </div>
                     <div style="display:flex; gap:0.25rem; align-items:center;">
-                      <button class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${v.id}">
+                      <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${v.id}">
                         ${svgIcon(saved ? 'bookmark-solid' : 'bookmark', 13)} ${saved ? '已收藏' : '收藏'}
                       </button>
-                      ${v.custom ? `<button class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="delete-custom-word" data-id="${v.id}">刪除</button>` : ''}
+                      ${v.custom ? `<button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="delete-custom-word" data-id="${v.id}">刪除</button>` : ''}
                     </div>
                   </div>
                   <div style="display:flex; align-items:baseline; justify-content:space-between; gap:0.5rem; margin:0.6rem 0 0.3rem;">
@@ -2186,7 +2479,7 @@ function renderVocabView() {
                       <strong style="font-size:1.22rem;">${esc(v.word)}</strong>
                       <span style="color:var(--text-muted); font-size:0.85rem; margin-left:0.4rem;">${esc(v.pos)} ${esc(v.phonetic)}</span>
                     </div>
-                    <button class="audio-pill" data-action="speak-word" data-id="${v.id}">${svgIcon('volume', 13)} 發音</button>
+                    <button type="button" class="audio-pill" data-action="speak-word" data-id="${v.id}">${svgIcon('volume', 13)} 發音</button>
                   </div>
                   <div style="font-weight:800; color:var(--brand-navy); margin-bottom:0.4rem;">${esc(v.meaning)}</div>
                   ${v.example ? `<div style="font-size:0.83rem; color:var(--text-secondary); margin-bottom:0.4rem;">${esc(v.example)}</div>` : (v.tip ? `<div style="font-size:0.8rem; color:var(--text-secondary); margin-bottom:0.4rem;">${esc(v.tip)}</div>` : '')}
@@ -2198,31 +2491,224 @@ function renderVocabView() {
           </div>
           ${list.length > visibleList.length ? `
             <div style="display:flex; justify-content:center; margin:1.2rem 0 0.4rem;">
-              <button class="btn btn-secondary" data-action="load-more-glossary">載入更多單字（剩餘 ${list.length - visibleList.length} 字）</button>
+              <button type="button" class="btn btn-secondary" data-action="load-more-glossary">載入更多單字（剩餘 ${list.length - visibleList.length} 字）</button>
             </div>` : ''}
         `}
       </section>
     `;
   }
 
-  // TAB 3: Classic SRS Flashcard
-  const bookBanner = `
-    <div style="display:flex; justify-content:center; margin-bottom:0.8rem;">
-      <span class="active-book-pill">
-        練習範圍：${esc(activeBookMeta.title)}（共 ${queue.length} 字）
-        <button type="button" style="text-decoration:underline; font-size:0.76rem; margin-left:0.35rem;" data-action="set-vocab-mode" data-mode="books">切換單字書</button>
-      </span>
+  // TAB 3: Vocabulary Practice (SRS Flashcard & Untimed 4-Choice Quiz + Full Practice Settings Panel)
+  const { queue, bookTotal } = practiceQueueInfo;
+  const { bookMenu, scopeMenu, posMenu, rateMenu } = renderVocabFilterDropdowns({ menuPrefix: 'practice' });
+  const today = getTodayProgress(state);
+  const dailyVocabTarget = Number(state.prefs.dailyTargets?.vocab ?? DEFAULT_DAILY_TARGETS.vocab);
+
+  const practiceSettingsHtml = `
+    <div id="vocab-practice-settings" class="surface-card vocab-settings-bar ${ui.vocabMobileSettingsOpen ? 'is-mobile-open' : ''}">
+      <div class="vocab-mobile-summary-row">
+        <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap;">
+          <button type="button" class="preset-chip ${vp.format === 'flashcard' ? 'active' : ''}" data-action="set-vocab-practice-pref" data-key="format" data-val="flashcard">翻轉卡</button>
+          <button type="button" class="preset-chip ${vp.format === 'choice' ? 'active' : ''}" data-action="set-vocab-practice-pref" data-key="format" data-val="choice">四選一</button>
+          <span style="font-family:var(--font-mono); font-size:0.74rem; color:var(--text-muted); margin-left:0.15rem;">
+            ${today.wordsReviewed}${dailyVocabTarget > 0 ? `/${dailyVocabTarget}` : ''} 字
+          </span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-mobile-vocab-settings" aria-expanded="${ui.vocabMobileSettingsOpen ? 'true' : 'false'}">
+          ${ui.vocabMobileSettingsOpen ? '收合設定' : '練習設定 ▾'}
+        </button>
+      </div>
+
+      <div class="vocab-settings-collapsible">
+        <div class="vocab-settings-row">
+          <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+            ${bookMenu}
+            ${scopeMenu}
+            ${posMenu}
+            ${rateMenu}
+          </div>
+          <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+            <span style="font-family:var(--font-mono); font-size:0.77rem; color:var(--text-muted);">
+              題池 ${queue.length} 字 · 今日 ${today.wordsReviewed}${dailyVocabTarget > 0 ? `/${dailyVocabTarget}` : ''} 字
+            </span>
+            <div class="target-stepper" title="直接微調今日單字練習目標數">
+              <span class="target-stepper-label">每日目標</span>
+              <button type="button" class="stepper-btn" data-action="adjust-step-target" data-step="vocab" data-delta="-1" ${dailyVocabTarget <= 0 ? 'disabled' : ''}>−</button>
+              <input
+                type="number"
+                min="0"
+                max="99"
+                inputmode="numeric"
+                class="target-num-input"
+                data-step-target-input="vocab"
+                value="${dailyVocabTarget}"
+                aria-label="每日單字練習目標數量"
+              />
+              <button type="button" class="stepper-btn" data-action="adjust-step-target" data-step="vocab" data-delta="1" ${dailyVocabTarget >= 99 ? 'disabled' : ''}>＋</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="vocab-settings-row is-secondary">
+          <div style="display:flex; gap:0.45rem; align-items:center; flex-wrap:wrap;">
+            <div class="preset-group" role="group" aria-label="單字練習模式">
+              <span class="preset-label">題型：</span>
+              <button type="button" id="btn-vpref-flashcard" class="preset-chip ${vp.format === 'flashcard' ? 'active' : ''}" data-action="set-vocab-practice-pref" data-key="format" data-val="flashcard">翻轉記憶卡</button>
+              <button type="button" id="btn-vpref-choice" class="preset-chip ${vp.format === 'choice' ? 'active' : ''}" data-action="set-vocab-practice-pref" data-key="format" data-val="choice">四選一測驗</button>
+            </div>
+
+            <div class="preset-group" role="group" aria-label="單字出題方向">
+              <span class="preset-label">方向：</span>
+              <button type="button" class="preset-chip ${vp.direction === 'en-zh' ? 'active' : ''}" data-action="set-vocab-practice-pref" data-key="direction" data-val="en-zh">英 → 中</button>
+              <button type="button" class="preset-chip ${vp.direction === 'zh-en' ? 'active' : ''}" data-action="set-vocab-practice-pref" data-key="direction" data-val="zh-en">中 → 英</button>
+            </div>
+
+            <div class="preset-group" role="group" aria-label="單字出題順序">
+              <span class="preset-label">順序：</span>
+              <button type="button" class="preset-chip ${vp.order === 'random' ? 'active' : ''}" data-action="set-vocab-practice-pref" data-key="order" data-val="random">隨機不重複</button>
+              <button type="button" class="preset-chip ${vp.order === 'sequential' ? 'active' : ''}" data-action="set-vocab-practice-pref" data-key="order" data-val="sequential">依序學習</button>
+            </div>
+          </div>
+
+          <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
+            ${vp.order === 'random' && queue.length > 1 ? `
+              <button type="button" id="btn-reshuffle-vocab" class="preset-chip" data-action="reshuffle-vocab-deck" title="重新隨機洗牌抽換單字">
+                ${svgIcon('shuffle', 12)} 重新抽牌
+              </button>
+            ` : ''}
+            <button type="button" class="preset-chip ${vp.autoSpeak ? 'active' : ''}" data-action="toggle-vocab-autospeak">
+              ${svgIcon('volume', 12)} 自動發音：${vp.autoSpeak ? '開' : '關'}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   `;
 
+  if (queue.length === 0) {
+    return `
+      <section>
+        ${headerHtml}
+        ${practiceSettingsHtml}
+        ${renderEmptyVocabPoolCard({ bookTotal, showProCustomBtn: isProUnlocked(state) })}
+      </section>
+    `;
+  }
+
+  // Standard Mode B: Untimed 4-Choice Vocabulary Quiz
+  if (vp.format === 'choice') {
+    const isZhToEn = vp.direction === 'zh-en';
+    if (!ui.vocabQuiz || !getVocabById(ui.vocabQuiz.wordId) || !queue.some((w) => w.id === ui.vocabQuiz.wordId)) {
+      buildVocabQuizQuestion(null, vp.autoSpeak && !isZhToEn);
+    }
+    const qz = ui.vocabQuiz;
+    const wordObj = getVocabById(qz.wordId);
+    const revealed = qz.chosenIdx !== null;
+    const saved = isBookmarked(state.savedWords, wordObj.id);
+
+    return `
+      <section>
+        ${headerHtml}
+        ${practiceSettingsHtml}
+        <div class="flashcard-stage">
+          <div class="flashcard-box">
+            <div class="card-top-bar">
+              <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
+                <span class="tag ${wordObj.level === 'gold' ? 'tag-gold' : 'tag-foundation'}">${wordObj.custom ? '自建生字' : (wordObj.level === 'gold' ? '金色證書 750–860+' : '基礎穩固 550–700')}</span>
+                <span class="tag tag-theme">${esc(THEMES[wordObj.theme]?.label || wordObj.theme)}</span>
+                ${ui.vocabCombo > 0 ? `<span class="combo-pill">連對 ${ui.vocabCombo}</span>` : ''}
+              </div>
+              <div style="display:flex; gap:0.35rem; align-items:center;">
+                ${(!isZhToEn || revealed) ? `
+                  <button type="button" class="audio-pill" data-action="speak-word" data-id="${wordObj.id}">${svgIcon('volume', 13)} 發音</button>
+                ` : ''}
+                <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${wordObj.id}">
+                  ${svgIcon(saved ? 'bookmark-solid' : 'bookmark', 13)} ${saved ? '已收藏' : '收藏'}
+                </button>
+              </div>
+            </div>
+
+            ${isZhToEn ? `
+              <div class="vocab-head" style="margin:1rem 0 0.75rem;">
+                <div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:0.3rem;">請選出符合下列中文釋義的多益單字（${esc(wordObj.pos)}）</div>
+                <h2 class="vocab-word" style="font-size:1.55rem;">${esc(wordObj.meaning)}</h2>
+                ${revealed ? `
+                  <div class="vocab-phonetic-row" style="margin-top:0.35rem;">
+                    <strong>${esc(wordObj.word)}</strong>
+                    <span>${esc(wordObj.phonetic)}</span>
+                  </div>
+                ` : ''}
+              </div>
+            ` : `
+              <div class="vocab-head" style="margin:1rem 0 0.75rem;">
+                <h2 class="vocab-word">${esc(wordObj.word)}</h2>
+                <div class="vocab-phonetic-row">
+                  <span>${esc(wordObj.pos)}</span>
+                  <span>${esc(wordObj.phonetic)}</span>
+                </div>
+              </div>
+            `}
+
+            ${revealed ? (() => {
+              const ok = qz.options[qz.chosenIdx]?.id === wordObj.id;
+              return `
+                <div class="instant-verdict ${ok ? 'is-correct' : 'is-wrong'}" role="status">
+                  <span>${ok ? `答對了！${esc(wordObj.word)}：${esc(wordObj.meaning)}` : `答錯了 · 正解：${esc(wordObj.word)}（${esc(wordObj.meaning)}）`}</span>
+                  <button type="button" id="btn-next-vocab-quiz" class="btn btn-primary btn-sm" data-action="next-vocab-quiz">下一題單字 [空白鍵] →</button>
+                </div>
+              `;
+            })() : ''}
+
+            <div class="vocab-quiz-options">
+              ${qz.options.map((opt, idx) => {
+                let cls = 'option-btn';
+                if (revealed) {
+                  if (opt.id === wordObj.id) cls += ' correct';
+                  else if (idx === qz.chosenIdx) cls += ' wrong';
+                }
+                const labelText = isZhToEn
+                  ? `${opt.word} (${opt.pos})`
+                  : `${opt.pos} ${opt.meaning}`;
+                return `
+                  <button type="button" class="${cls}" data-action="answer-vocab-quiz" data-idx="${idx}" ${revealed ? 'disabled' : ''}>
+                    <span><strong>[${idx + 1}]</strong> ${esc(labelText)}</span>
+                    ${revealed && opt.id === wordObj.id ? '<span>正解</span>' : ''}
+                    ${revealed && idx === qz.chosenIdx && opt.id !== wordObj.id ? '<span>誤選</span>' : ''}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+
+            ${revealed ? `
+              <div class="vocab-back-details">
+                <div class="collocation-list">
+                  ${wordObj.collocations.map((c) => `<span class="collocation-chip">${esc(c)}</span>`).join('')}
+                </div>
+                ${wordObj.example ? `<div class="example-block">
+                  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem;">
+                    <p class="example-en">${esc(wordObj.example)}</p>
+                    <button type="button" class="audio-pill" style="flex-shrink:0;" data-action="speak-example" data-id="${wordObj.id}">${svgIcon('volume', 13)} 朗讀例句</button>
+                  </div>
+                  <p class="example-zh">${esc(wordObj.translation)}</p>
+                </div>` : ''}
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  // Standard Mode A: SRS Flip Flashcard (Supports EN->ZH and ZH->EN)
   const card = ensureCurrentVocabCard();
   const saved = isBookmarked(state.savedWords, card.id);
   const noteObj = state.notes[card.id];
+  const isZhFront = vp.direction === 'zh-en';
 
   return `
     <section>
       ${headerHtml}
-      ${bookBanner}
+      ${practiceSettingsHtml}
       <div class="flashcard-stage">
         <div class="flashcard-box">
           <div class="card-top-bar">
@@ -2230,24 +2716,37 @@ function renderVocabView() {
               <span class="tag ${card.level === 'gold' ? 'tag-gold' : 'tag-foundation'}">${card.custom ? '自建生字' : (card.level === 'gold' ? '金色證書 750–860+' : '基礎穩固 550–700')}</span>
               <span class="tag tag-theme">${esc(THEMES[card.theme]?.label || card.theme)}</span>
             </div>
-            <button id="btn-bookmark-word" class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${card.id}">
+            <button type="button" id="btn-bookmark-word" class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${card.id}">
               ${svgIcon(saved ? 'bookmark-solid' : 'bookmark', 13)} ${saved ? '已加入收藏夾' : '加入收藏'}
             </button>
           </div>
 
-          <div class="vocab-head">
-            <h2 class="vocab-word">${esc(card.word)}</h2>
-            <div class="vocab-phonetic-row">
-              <span>${esc(card.pos)}</span>
-              <span>${esc(card.phonetic)}</span>
-              <button id="btn-speak-card-word" class="audio-pill" data-action="speak-word" data-id="${card.id}">${svgIcon('volume', 13)} 單字發音</button>
+          ${isZhFront && !ui.cardFlipped ? `
+            <div class="vocab-head">
+              <div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:0.3rem;">中 → 英回想：請在腦中拼出或唸出對應英文單字（${esc(card.pos)}）</div>
+              <h2 class="vocab-word" style="font-size:1.65rem;">${esc(card.meaning)}</h2>
             </div>
-          </div>
+          ` : `
+            <div class="vocab-head">
+              <h2 class="vocab-word">${esc(card.word)}</h2>
+              <div class="vocab-phonetic-row">
+                <span>${esc(card.pos)}</span>
+                <span>${esc(card.phonetic)}</span>
+                <button type="button" id="btn-speak-card-word" class="audio-pill" data-action="speak-word" data-id="${card.id}">${svgIcon('volume', 13)} 單字發音</button>
+              </div>
+            </div>
+          `}
 
           ${!ui.cardFlipped ? `
             <div style="text-align:center; margin-top: 0.5rem;">
-              <p style="font-size:0.86rem; color:var(--text-muted); margin-bottom:1rem;">先在腦中回想字義與商務搭配詞，再翻面評分（電腦／外接鍵盤可按空白鍵）</p>
-              <button id="btn-flip-card" class="btn btn-primary" style="width:100%; max-width:300px; padding:0.78rem 1.2rem;" data-action="flip-card">顯示解釋與商務例句</button>
+              <p style="font-size:0.86rem; color:var(--text-muted); margin-bottom:1rem;">
+                ${isZhFront
+                  ? '先回想對應的英文單字與搭配詞，再翻面檢核發音與例句（鍵盤可按空白鍵）'
+                  : '先在腦中回想字義與商務搭配詞，再翻面評分（電腦／外接鍵盤可按空白鍵）'}
+              </p>
+              <button type="button" id="btn-flip-card" class="btn btn-primary" style="width:100%; max-width:300px; padding:0.78rem 1.2rem;" data-action="flip-card">
+                ${isZhFront ? '翻面檢視英文單字與例句' : '顯示解釋與商務例句'}
+              </button>
             </div>
           ` : `
             <div class="vocab-back-details">
@@ -2259,7 +2758,7 @@ function renderVocabView() {
               ${card.example ? `<div class="example-block">
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem;">
                   <p class="example-en">${esc(card.example)}</p>
-                  <button class="audio-pill" style="flex-shrink:0;" data-action="speak-example" data-id="${card.id}">${svgIcon('volume', 13)} 朗讀例句</button>
+                  <button type="button" class="audio-pill" style="flex-shrink:0;" data-action="speak-example" data-id="${card.id}">${svgIcon('volume', 13)} 朗讀例句</button>
                 </div>
                 <p class="example-zh">${esc(card.translation)}</p>
               </div>` : ''}
@@ -2268,23 +2767,23 @@ function renderVocabView() {
 
               <div class="note-editor">
                 <input id="vocab-note-input" type="text" placeholder="新增個人記憶筆記（字根諧音、易混淆字）…" value="${esc(noteObj?.text || '')}" />
-                <button class="btn btn-secondary btn-sm" data-action="save-note" data-id="${card.id}" data-input="vocab-note-input">儲存筆記</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="save-note" data-id="${card.id}" data-input="vocab-note-input">儲存筆記</button>
               </div>
 
               <div class="srs-rating-grid" role="group" aria-label="記憶熟悉度評分">
-                <button class="srs-btn srs-again" data-action="rate-card" data-rating="1">
+                <button type="button" class="srs-btn srs-again" data-action="rate-card" data-rating="1">
                   <span class="srs-btn-title">忘記</span>
                   <span class="srs-btn-sub">1 分鐘後重來 [1]</span>
                 </button>
-                <button class="srs-btn srs-hard" data-action="rate-card" data-rating="2">
+                <button type="button" class="srs-btn srs-hard" data-action="rate-card" data-rating="2">
                   <span class="srs-btn-title">困難</span>
                   <span class="srs-btn-sub">1 天後複習 [2]</span>
                 </button>
-                <button class="srs-btn srs-good" data-action="rate-card" data-rating="3">
+                <button type="button" class="srs-btn srs-good" data-action="rate-card" data-rating="3">
                   <span class="srs-btn-title">熟悉</span>
                   <span class="srs-btn-sub">3–7 天後 [3]</span>
                 </button>
-                <button class="srs-btn srs-easy" data-action="rate-card" data-rating="4">
+                <button type="button" class="srs-btn srs-easy" data-action="rate-card" data-rating="4">
                   <span class="srs-btn-title">秒殺</span>
                   <span class="srs-btn-sub">7–14 天+ [4]</span>
                 </button>
@@ -2299,48 +2798,46 @@ function renderVocabView() {
 
 // PRO Zone Vocabulary Sub-Views ('vocab-speed' | 'vocab-audio' | 'vocab-commute')
 function renderProVocabToolView() {
-  const allVocab = getAllVocabList();
-  const activeBookId = state.prefs.activeWordbook || 'all';
-  const { queue } = getDueVocabQueue();
-  const bookCounts = {};
-  for (const b of WORDBOOKS) bookCounts[b.id] = getWordsForBook(b.id).length;
-
-  const proBookMenu = renderCustomMenu({
-    menuId: 'glossary-book',
-    kicker: '特訓詞冊',
-    currentValue: activeBookId,
-    ariaLabel: '切換特訓單字書範圍',
-    options: WORDBOOKS.map((b) => ({
-      value: b.id,
-      label: b.title,
-      triggerLabel: `${b.title} (${bookCounts[b.id]})`,
-      badge: `${bookCounts[b.id]} 字`
-    }))
-  });
+  const { queue, bookTotal } = getDueVocabQueue({ applyPracticeFilters: true });
+  const { bookMenu, scopeMenu, posMenu } = renderVocabFilterDropdowns({ menuPrefix: 'pro-vocab' });
 
   const subToolbar = `
     <div class="subview-toolbar">
       <div class="segmented-tabs" role="tablist">
-        <button class="seg-btn ${ui.proView === 'vocab-speed' ? 'active' : ''}" data-action="open-pro-subview" data-subview="vocab-speed">10 秒限時快刷</button>
-        <button class="seg-btn ${ui.proView === 'vocab-audio' ? 'active' : ''}" data-action="open-pro-subview" data-subview="vocab-audio">隨機口音聽音辨字</button>
-        <button class="seg-btn ${ui.proView === 'vocab-commute' ? 'active' : ''}" data-action="open-pro-subview" data-subview="vocab-commute">通勤免動手連播</button>
+        <button type="button" class="seg-btn ${ui.proView === 'vocab-speed' ? 'active' : ''}" data-action="open-pro-subview" data-subview="vocab-speed">10 秒限時快刷</button>
+        <button type="button" class="seg-btn ${ui.proView === 'vocab-audio' ? 'active' : ''}" data-action="open-pro-subview" data-subview="vocab-audio">隨機口音聽音辨字</button>
+        <button type="button" class="seg-btn ${ui.proView === 'vocab-commute' ? 'active' : ''}" data-action="open-pro-subview" data-subview="vocab-commute">通勤免動手連播</button>
       </div>
-      <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
-        ${proBookMenu}
-        <button class="btn btn-secondary btn-sm" data-action="open-custom-word-modal">${svgIcon('plus', 13)} 新增自訂生字</button>
+      <div style="display:flex; gap:0.45rem; align-items:center; flex-wrap:wrap;">
+        ${bookMenu}
+        ${scopeMenu}
+        ${posMenu}
+        <button type="button" class="btn btn-secondary btn-sm" data-action="open-custom-word-modal">${svgIcon('plus', 13)} 新增自訂生字</button>
       </div>
     </div>
   `;
 
+  if (queue.length === 0) {
+    stopSpeedQuizTimer();
+    stopCommuteAutoPlay();
+    return `
+      <section>
+        ${subToolbar}
+        ${renderEmptyVocabPoolCard({ bookTotal, showProCustomBtn: true })}
+      </section>
+    `;
+  }
+
   if (isProCommuteMode()) {
     if (!ui.commuteWordId || !getVocabById(ui.commuteWordId) || !queue.some((w) => w.id === ui.commuteWordId)) {
-      ui.commuteWordId = queue[0]?.id || allVocab[0]?.id;
+      ui.commuteWordId = queue[0]?.id;
     }
-    const cw = getVocabById(ui.commuteWordId) || allVocab[0];
+    const cw = getVocabById(ui.commuteWordId) || queue[0];
     const pauseMenuHtml = renderCustomMenu({
       menuId: 'commute-pause',
       kicker: '回想停頓',
       currentValue: String(ui.commutePauseSec),
+      align: 'right',
       ariaLabel: '設定單字回想停頓秒數',
       options: [
         { value: '1.5', label: '1.5 秒（快節奏複習）', badge: '1.5s' },
@@ -2357,7 +2854,7 @@ function renderProVocabToolView() {
             <div class="card-top-bar">
               <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
                 <span class="tag tag-gold">PRO 免動手隨身聽</span>
-                <span class="tag tag-part">本次已連播 ${ui.commuteCount} 字</span>
+                <span class="tag tag-part">題池 ${queue.length} 字 · 已連播 ${ui.commuteCount} 字</span>
               </div>
               <div style="display:flex; gap:0.45rem; align-items:center; flex-wrap:wrap;">
                 ${pauseMenuHtml}
@@ -2411,6 +2908,10 @@ function renderProVocabToolView() {
   const qz = ui.vocabQuiz;
   const wordObj = getVocabById(qz.wordId);
   const revealed = qz.chosenIdx !== null || qz.timedOut || qz.spellSubmitted;
+  const remainDisplayMs = ui.speedPausedRemainMs !== null
+    ? ui.speedPausedRemainMs
+    : Math.max(0, (ui.speedDeadlineTs || Date.now() + 10000) - Date.now());
+  const remainPct = Math.min(100, Math.max(0, (remainDisplayMs / 10000) * 100));
 
   return `
     <section>
@@ -2419,24 +2920,24 @@ function renderProVocabToolView() {
         <div class="flashcard-box">
           ${isSpeed && !revealed ? `
             <div class="speed-timer-track" aria-hidden="true">
-              <div id="speed-timer-fill" class="speed-timer-fill" style="width:100%;"></div>
+              <div id="speed-timer-fill" class="speed-timer-fill ${remainDisplayMs <= 3200 ? 'urgent' : ''}" style="width:${remainPct.toFixed(1)}%;"></div>
             </div>
           ` : ''}
 
           <div class="card-top-bar">
             <div style="display:flex; gap:0.45rem; align-items:center; flex-wrap:wrap;">
               <span class="tag tag-part">${isSpeed ? '10 秒限時快刷' : '多口音聽音辨字'}</span>
-              ${isSpeed && !revealed ? `<span id="speed-timer-sec" class="pace-badge pace-normal">10.0s</span>` : ''}
+              ${isSpeed && !revealed ? `<span id="speed-timer-sec" class="pace-badge pace-normal">${ui.openMenuId ? `已暫停 ${(remainDisplayMs / 1000).toFixed(1)}s` : `${(remainDisplayMs / 1000).toFixed(1)}s`}</span>` : ''}
               ${ui.vocabCombo > 0 ? `<span class="combo-pill">連對 ${ui.vocabCombo}</span>` : ''}
             </div>
 
             ${!isSpeed ? `
               <div style="display:flex; gap:0.35rem; align-items:center;">
-                <button class="preset-chip ${!qz.spellMode ? 'active' : ''}" data-action="toggle-audio-spell" data-spell="0">四選一辨音</button>
-                <button class="preset-chip ${qz.spellMode ? 'active' : ''}" data-action="toggle-audio-spell" data-spell="1">聽音拼字挑戰</button>
+                <button type="button" class="preset-chip ${!qz.spellMode ? 'active' : ''}" data-action="toggle-audio-spell" data-spell="0">四選一辨音</button>
+                <button type="button" class="preset-chip ${qz.spellMode ? 'active' : ''}" data-action="toggle-audio-spell" data-spell="1">聽音拼字挑戰</button>
               </div>
             ` : `
-              <button class="audio-pill" data-action="speak-word" data-id="${wordObj.id}">${svgIcon('volume', 13)} 發音</button>
+              <button type="button" class="audio-pill" data-action="speak-word" data-id="${wordObj.id}">${svgIcon('volume', 13)} 發音</button>
             `}
           </div>
 
@@ -2454,8 +2955,8 @@ function renderProVocabToolView() {
                 ${revealed ? `${esc(wordObj.word)} <span style="font-weight:500; color:var(--text-secondary);">${esc(wordObj.phonetic)}</span>` : '請聽發音辨識正確商務單字'}
               </div>
               <div style="display:flex; justify-content:center; gap:0.5rem; flex-wrap:wrap;">
-                <button class="btn btn-primary btn-sm" data-action="speak-word" data-id="${wordObj.id}">${svgIcon('play', 12)} 重播單字發音</button>
-                <button class="btn btn-secondary btn-sm" data-action="speak-example" data-id="${wordObj.id}">${svgIcon('volume', 13)} 聽商務例句提示</button>
+                <button type="button" class="btn btn-primary btn-sm" data-action="speak-word" data-id="${wordObj.id}">${svgIcon('play', 12)} 重播單字發音</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="speak-example" data-id="${wordObj.id}">${svgIcon('volume', 13)} 聽商務例句提示</button>
               </div>
             </div>
           `}
@@ -2474,7 +2975,7 @@ function renderProVocabToolView() {
             return `
               <div class="instant-verdict ${ok ? 'is-correct' : 'is-wrong'}" role="status">
                 <span>${esc(msg)}</span>
-                <button id="btn-next-vocab-quiz" class="btn btn-primary btn-sm" data-action="next-vocab-quiz">下一題單字 [空白鍵] →</button>
+                <button type="button" id="btn-next-vocab-quiz" class="btn btn-primary btn-sm" data-action="next-vocab-quiz">下一題單字 [空白鍵] →</button>
               </div>
             `;
           })() : ''}
@@ -2493,7 +2994,7 @@ function renderProVocabToolView() {
                   ${revealed ? 'disabled' : ''}
                 />
                 ${!revealed ? `
-                  <button class="btn btn-primary" data-action="submit-audio-spell">送出檢核</button>
+                  <button type="button" class="btn btn-primary" data-action="submit-audio-spell">送出檢核</button>
                 ` : ''}
               </div>
               ${revealed ? `
@@ -2514,7 +3015,7 @@ function renderProVocabToolView() {
                   ? `${opt.word} (${opt.pos}) — ${opt.meaning}`
                   : `${opt.pos} ${opt.meaning}`;
                 return `
-                  <button class="${cls}" data-action="answer-vocab-quiz" data-idx="${idx}" ${revealed ? 'disabled' : ''}>
+                  <button type="button" class="${cls}" data-action="answer-vocab-quiz" data-idx="${idx}" ${revealed ? 'disabled' : ''}>
                     <span><strong>[${idx + 1}]</strong> ${esc(labelText)}</span>
                     ${revealed && opt.id === wordObj.id ? '<span>正解</span>' : ''}
                     ${revealed && idx === qz.chosenIdx && opt.id !== wordObj.id ? '<span>誤選</span>' : ''}
@@ -3658,13 +4159,12 @@ function openDictPopover(rawWord, anchorRect) {
 // FEATURE #3: Hands-Free Commute Audio Loop Runner
 // ==========================================================================
 function advanceCommuteWord(step = 1) {
-  const { queue } = getDueVocabQueue();
-  const list = queue.length ? queue : getAllVocabList();
-  if (!list.length) return null;
-  const idx = list.findIndex((w) => w.id === ui.commuteWordId);
-  const nextIdx = idx === -1 ? 0 : (idx + step + list.length) % list.length;
-  ui.commuteWordId = list[nextIdx].id;
-  return list[nextIdx];
+  const { queue } = getDueVocabQueue({ applyPracticeFilters: true });
+  if (!queue.length) return null;
+  const idx = queue.findIndex((w) => w.id === ui.commuteWordId);
+  const nextIdx = idx === -1 ? 0 : (idx + step + queue.length) % queue.length;
+  ui.commuteWordId = queue[nextIdx].id;
+  return queue[nextIdx];
 }
 
 function runCommuteLoopStep() {
@@ -4570,18 +5070,30 @@ function renderMain() {
     });
   }
 
-  // Wire inline daily step target inputs on Home View
+  // Wire inline daily step target inputs without destroying DOM on mousedown/blur
   document.querySelectorAll('[data-step-target-input]').forEach((inputEl) => {
-    inputEl.addEventListener('change', (e) => {
+    inputEl.addEventListener('input', (e) => {
+      const raw = e.target.value.trim();
+      if (raw === '') return;
       const stepKey = e.target.dataset.stepTargetInput;
-      updateDailyTarget(state, stepKey, e.target.value);
-      renderMain();
+      updateDailyTarget(state, stepKey, raw);
+      scheduleBackgroundSync();
+    });
+    inputEl.addEventListener('blur', (e) => {
+      const stepKey = e.target.dataset.stepTargetInput;
+      const clamped = updateDailyTarget(state, stepKey, e.target.value);
+      if (clamped !== undefined) {
+        e.target.value = String(clamped);
+      }
       scheduleBackgroundSync();
     });
     inputEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        e.target.blur();
+        const stepKey = e.target.dataset.stepTargetInput;
+        updateDailyTarget(state, stepKey, e.target.value);
+        renderMain();
+        scheduleBackgroundSync();
       }
     });
   });
@@ -4646,6 +5158,27 @@ function launchQuestionDrillQueue(ids, title = 'AI 弱點補強特訓') {
   openProZone('ai-drill');
 }
 
+function applyVocabPoolChangeAndRender() {
+  const wasCommutePlaying = ui.commutePlaying && isProCommuteMode();
+  if (wasCommutePlaying) {
+    stopCommuteAutoPlay();
+    stopSpeech();
+  }
+  stopSpeedQuizTimer();
+  invalidateVocabPracticeSession({ reshuffle: false });
+
+  if (wasCommutePlaying) {
+    const { queue } = getDueVocabQueue({ applyPracticeFilters: true });
+    if (queue.length > 0) {
+      ui.commuteWordId = queue[0].id;
+      ui.commutePlaying = true;
+      runCommuteLoopStep();
+      return;
+    }
+  }
+  renderMain();
+}
+
 async function handleActionClick(btn) {
   const action = btn.dataset.action;
   if (!action) return;
@@ -4659,8 +5192,15 @@ async function handleActionClick(btn) {
       renderCustomWordModalContent();
       return;
     }
-    ui.openMenuId = ui.openMenuId === menuId ? null : menuId;
+    const nextOpen = ui.openMenuId === menuId ? null : menuId;
+    ui.openMenuId = nextOpen;
+    if (nextOpen) {
+      pauseSpeedQuizTimer();
+    }
     renderMain();
+    if (!nextOpen) {
+      resumeSpeedQuizTimer();
+    }
     return;
   }
 
@@ -4680,9 +5220,21 @@ async function handleActionClick(btn) {
     if (menuId === 'glossary-book') {
       state.prefs.activeWordbook = val;
       saveState(state);
-      ui.currentCardId = null;
-      ui.vocabQuiz = null;
-      renderMain();
+      applyVocabPoolChangeAndRender();
+      scheduleBackgroundSync();
+      return;
+    }
+
+    if (menuId === 'practice-scope' || menuId === 'pro-vocab-scope') {
+      updateVocabPracticePrefs(state, { scope: val });
+      applyVocabPoolChangeAndRender();
+      scheduleBackgroundSync();
+      return;
+    }
+
+    if (menuId === 'practice-pos' || menuId === 'pro-vocab-pos') {
+      updateVocabPracticePrefs(state, { pos: val });
+      applyVocabPoolChangeAndRender();
       scheduleBackgroundSync();
       return;
     }
@@ -4692,6 +5244,7 @@ async function handleActionClick(btn) {
       renderMain();
       return;
     }
+
     if (menuId === 'commute-pause') {
       ui.commutePauseSec = Number(val) || 2;
       renderMain();
@@ -4709,6 +5262,7 @@ async function handleActionClick(btn) {
       state.prefs.rate = Number(val);
       saveState(state);
       renderMain();
+      resumeSpeedQuizTimer();
       return;
     }
 
@@ -5203,9 +5757,7 @@ async function handleActionClick(btn) {
     stopSpeech();
     state.prefs.activeWordbook = btn.dataset.book || 'all';
     saveState(state);
-    ui.currentCardId = null;
-    ui.vocabQuiz = null;
-    ui.cardFlipped = false;
+    invalidateVocabPracticeSession({ reshuffle: false });
     ui.vocabMode = 'srs';
     renderMain();
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -5215,6 +5767,7 @@ async function handleActionClick(btn) {
 
   if (action === 'open-custom-word-modal') {
     if (!requirePro()) return;
+    pauseSpeedQuizTimer();
     openCustomWordModal();
     return;
   }
@@ -5223,6 +5776,7 @@ async function handleActionClick(btn) {
     ui.openMenuId = null;
     const m = document.getElementById('custom-word-modal');
     if (m) m.hidden = true;
+    resumeSpeedQuizTimer();
     return;
   }
 
@@ -5252,7 +5806,7 @@ async function handleActionClick(btn) {
       ui.openMenuId = null;
       const m = document.getElementById('custom-word-modal');
       if (m) m.hidden = true;
-      ui.currentCardId = null;
+      invalidateVocabPracticeSession({ reshuffle: false });
       renderMain();
       showToast(`已新增「${created.word}」至專屬單字庫`);
       scheduleBackgroundSync();
@@ -5270,7 +5824,7 @@ async function handleActionClick(btn) {
     ui.openMenuId = null;
     const m = document.getElementById('custom-word-modal');
     if (m) m.hidden = true;
-    ui.currentCardId = null;
+    invalidateVocabPracticeSession({ reshuffle: false });
     renderMain();
     showToast(`成功批次匯入 ${count} 個自訂生字至單字庫`);
     scheduleBackgroundSync();
@@ -5296,6 +5850,31 @@ async function handleActionClick(btn) {
 
   if (action === 'go-routine-step') {
     goToRoutineStep(btn.dataset.step);
+    return;
+  }
+
+  if (action === 'toggle-strip-target') {
+    ui.editingStripTarget = !ui.editingStripTarget;
+    renderMain();
+    return;
+  }
+
+  if (action === 'set-step-target-exact') {
+    const stepKey = btn.dataset.step;
+    updateDailyTarget(state, stepKey, Number(btn.dataset.val));
+    renderMain();
+    scheduleBackgroundSync();
+    return;
+  }
+
+  if (action === 'extend-vocab-target') {
+    const add = Number(btn.dataset.add) || 10;
+    const cur = Number(state.prefs.dailyTargets?.vocab ?? DEFAULT_DAILY_TARGETS.vocab);
+    const nextVal = updateDailyTarget(state, 'vocab', cur + add);
+    ui.vocabGoalDismissedCount = -1;
+    showToast(`已將今日單字目標提高至 ${nextVal} 字`);
+    renderMain();
+    scheduleBackgroundSync();
     return;
   }
 
@@ -5373,12 +5952,76 @@ async function handleActionClick(btn) {
     return;
   }
 
-  // Vocabulary Modes & Quiz Actions
+  // Vocabulary Modes, Practice Preferences & Quiz Actions
   if (action === 'set-vocab-mode') {
     stopCommuteAutoPlay();
     stopSpeedQuizTimer();
     stopSpeech();
     ui.vocabMode = btn.dataset.mode;
+    renderMain();
+    return;
+  }
+
+  if (action === 'toggle-mobile-vocab-settings') {
+    ui.vocabMobileSettingsOpen = !ui.vocabMobileSettingsOpen;
+    renderMain();
+    return;
+  }
+
+  if (action === 'set-vocab-practice-pref') {
+    const key = btn.dataset.key;
+    const val = btn.dataset.val;
+    if (!key) return;
+    stopSpeech();
+    updateVocabPracticePrefs(state, { [key]: val });
+    if (key === 'format' || key === 'order') {
+      invalidateVocabPracticeSession({ reshuffle: key === 'order' && val === 'random' });
+    } else if (key === 'direction') {
+      ui.cardFlipped = false;
+      if (ui.vocabQuiz && ui.vocabQuiz.chosenIdx === null) {
+        ui.vocabQuiz = null;
+      }
+    }
+    renderMain();
+    scheduleBackgroundSync();
+    return;
+  }
+
+  if (action === 'toggle-vocab-autospeak') {
+    const cur = getVocabPracticePrefs().autoSpeak;
+    updateVocabPracticePrefs(state, { autoSpeak: !cur });
+    showToast(!cur ? '已開啟單字自動發音' : '已關閉單字自動發音');
+    renderMain();
+    scheduleBackgroundSync();
+    return;
+  }
+
+  if (action === 'reshuffle-vocab-deck') {
+    stopSpeech();
+    invalidateVocabPracticeSession({ reshuffle: true });
+    getDueVocabQueue({ applyPracticeFilters: true, forceReshuffle: true });
+    showToast('已重新隨機洗牌抽換單字順序');
+    renderMain();
+    return;
+  }
+
+  if (action === 'reset-vocab-practice-filters') {
+    if (btn.dataset.resetBook === '1') {
+      state.prefs.activeWordbook = 'all';
+    }
+    updateVocabPracticePrefs(state, { scope: 'all', pos: 'all' });
+    invalidateVocabPracticeSession({ reshuffle: false });
+    renderMain();
+    scheduleBackgroundSync();
+    return;
+  }
+
+  if (action === 'reset-glossary-filters') {
+    state.prefs.activeWordbook = 'all';
+    saveState(state);
+    ui.vocabFilter = 'all';
+    ui.vocabPosFilter = 'all';
+    ui.vocabSearch = '';
     renderMain();
     return;
   }
@@ -5402,7 +6045,9 @@ async function handleActionClick(btn) {
 
   if (action === 'next-vocab-quiz') {
     const prevWordId = ui.vocabQuiz?.wordId || null;
-    buildVocabQuizQuestion(prevWordId, isProAudioMode());
+    const vp = getVocabPracticePrefs();
+    const shouldSpeak = isProAudioMode() || (isStandardChoiceVocabMode() && vp.autoSpeak && vp.direction === 'en-zh');
+    buildVocabQuizQuestion(prevWordId, shouldSpeak);
     renderMain();
     return;
   }
@@ -5427,7 +6072,7 @@ async function handleActionClick(btn) {
   if (action === 'flip-card') {
     ui.cardFlipped = true;
     const card = getVocabById(ui.currentCardId);
-    if (card) {
+    if (card && getVocabPracticePrefs().autoSpeak) {
       speakText(card.word, { accent: 'random', rate: state.prefs.rate });
     }
     renderMain();
@@ -5441,7 +6086,7 @@ async function handleActionClick(btn) {
     const prevId = ui.currentCardId;
     reviewVocabCard(state, prevId, rating);
     const afterRoutine = computeDailyRoutine();
-    const { queue } = getDueVocabQueue();
+    const { queue } = getDueVocabQueue({ applyPracticeFilters: true });
     const nextCandidate = queue.find((w) => w.id !== prevId) || queue[0];
     ui.currentCardId = nextCandidate ? nextCandidate.id : null;
     ui.cardFlipped = false;
@@ -6045,16 +6690,21 @@ function setupSyncModal() {
   };
 
   openBtn?.addEventListener('click', () => {
+    pauseSpeedQuizTimer();
     refreshModalFields();
     modal.hidden = false;
   });
 
   closeBtn?.addEventListener('click', () => {
     modal.hidden = true;
+    resumeSpeedQuizTimer();
   });
 
   modal?.addEventListener('click', (e) => {
-    if (e.target === modal) modal.hidden = true;
+    if (e.target === modal) {
+      modal.hidden = true;
+      resumeSpeedQuizTimer();
+    }
   });
 
   syncNowBtn?.addEventListener('click', () => {
@@ -6195,6 +6845,7 @@ function init() {
   updateNavBadges();
 
   document.getElementById('btn-open-reset')?.addEventListener('click', () => {
+    pauseSpeedQuizTimer();
     openResetModal();
   });
 
@@ -6208,6 +6859,7 @@ function init() {
     btn.addEventListener('click', (e) => {
       if (btn.tagName === 'A') e.preventDefault();
       ui.openMenuId = null;
+      ui.editingStripTarget = false;
       if (btn.dataset.navRoute === 'pro') {
         ui.proView = 'hub';
         ui.aiDrillActive = false;
@@ -6229,6 +6881,7 @@ function init() {
       if (containerEl.classList.contains('modal-backdrop') && e.target === containerEl) {
         ui.openMenuId = null;
         containerEl.hidden = true;
+        resumeSpeedQuizTimer();
         return;
       }
       const btn = e.target.closest('[data-action]');
@@ -6257,6 +6910,7 @@ function init() {
       renderCustomWordModalContent();
     } else {
       renderMain();
+      resumeSpeedQuizTimer();
     }
   });
 
@@ -6271,6 +6925,7 @@ function init() {
           renderCustomWordModalContent();
         } else {
           renderMain();
+          resumeSpeedQuizTimer();
         }
         return;
       }
@@ -6279,17 +6934,20 @@ function init() {
         const m = document.getElementById(modalId);
         if (m && !m.hidden) m.hidden = true;
       }
+      resumeSpeedQuizTimer();
       return;
     }
 
     if (e.target.matches('input, textarea')) return;
 
-    if (ui.route === 'vocab' && ui.vocabMode === 'srs') {
-      if (e.code === 'Space' && !ui.cardFlipped) {
+    if (ui.route === 'vocab' && ui.vocabMode === 'srs' && getVocabPracticePrefs().format === 'flashcard') {
+      if (e.code === 'Space' && !ui.cardFlipped && ui.currentCardId) {
         e.preventDefault();
         ui.cardFlipped = true;
         const card = getVocabById(ui.currentCardId);
-        if (card) speakText(card.word, { accent: 'random', rate: state.prefs.rate });
+        if (card && getVocabPracticePrefs().autoSpeak) {
+          speakText(card.word, { accent: 'random', rate: state.prefs.rate });
+        }
         renderMain();
       } else if (ui.cardFlipped && ['1', '2', '3', '4'].includes(e.key)) {
         e.preventDefault();
@@ -6298,7 +6956,7 @@ function init() {
         const beforeRoutine = computeDailyRoutine();
         reviewVocabCard(state, prevId, Number(e.key));
         const afterRoutine = computeDailyRoutine();
-        const { queue } = getDueVocabQueue();
+        const { queue } = getDueVocabQueue({ applyPracticeFilters: true });
         const nextCandidate = queue.find((w) => w.id !== prevId) || queue[0];
         ui.currentCardId = nextCandidate ? nextCandidate.id : null;
         ui.cardFlipped = false;
@@ -6309,7 +6967,7 @@ function init() {
       return;
     }
 
-    if ((isProSpeedMode() || isProAudioMode()) && ui.vocabQuiz) {
+    if ((isProSpeedMode() || isProAudioMode() || isStandardChoiceVocabMode()) && ui.vocabQuiz) {
       const revealed = ui.vocabQuiz.chosenIdx !== null || ui.vocabQuiz.timedOut || ui.vocabQuiz.spellSubmitted;
       if (!revealed && !ui.vocabQuiz.spellMode && ['1', '2', '3', '4'].includes(e.key)) {
         e.preventDefault();
@@ -6317,7 +6975,9 @@ function init() {
       } else if (revealed && e.code === 'Space') {
         e.preventDefault();
         const prevWordId = ui.vocabQuiz.wordId;
-        buildVocabQuizQuestion(prevWordId, isProAudioMode());
+        const vp = getVocabPracticePrefs();
+        const shouldSpeak = isProAudioMode() || (isStandardChoiceVocabMode() && vp.autoSpeak && vp.direction === 'en-zh');
+        buildVocabQuizQuestion(prevWordId, shouldSpeak);
         renderMain();
       }
     }

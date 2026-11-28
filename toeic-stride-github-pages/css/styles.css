@@ -3753,3 +3753,81 @@ textarea:focus-visible {
   box-shadow: var(--shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.04));
 }
 
+/* ==========================================================================
+   9. Vocabulary Practice Settings Panel & Inline Routine Target Editor
+   ========================================================================== */
+.cmenu--right .cmenu-popover {
+  left: auto;
+  right: 0;
+}
+
+@media (max-width: 560px) {
+  .cmenu-popover,
+  .cmenu--right .cmenu-popover {
+    left: 0;
+    right: auto;
+    max-width: min(300px, calc(100vw - 2.5rem));
+  }
+}
+
+.vocab-settings-bar {
+  padding: 0.85rem 1.05rem;
+  margin-bottom: 1rem;
+}
+
+.vocab-mobile-summary-row {
+  display: none;
+}
+
+.vocab-settings-collapsible {
+  display: flex;
+  flex-direction: column;
+  gap: 0.68rem;
+}
+
+@media (max-width: 780px) {
+  .vocab-settings-bar {
+    padding: 0.65rem 0.85rem;
+  }
+  .vocab-mobile-summary-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .vocab-settings-bar:not(.is-mobile-open) .vocab-settings-collapsible {
+    display: none;
+  }
+  .vocab-settings-bar.is-mobile-open .vocab-settings-collapsible {
+    margin-top: 0.65rem;
+    padding-top: 0.65rem;
+    border-top: 1px dashed var(--border-subtle);
+  }
+}
+
+.vocab-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.vocab-settings-row.is-secondary {
+  padding-top: 0.62rem;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.strip-inline-target-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-top: 0.55rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+
