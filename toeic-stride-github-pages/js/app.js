@@ -389,6 +389,10 @@ function svgIcon(name, size = 14) {
       return `<svg ${attrs}><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
     case 'shield-check':
       return `<svg ${attrs}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`;
+    case 'sun':
+      return `<svg ${attrs}><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
+    case 'moon':
+      return `<svg ${attrs}><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
     default:
       return '';
   }
@@ -467,10 +471,14 @@ function showToast(message) {
 }
 
 function applyThemeMode() {
-  document.documentElement.setAttribute('data-theme', state.prefs.themeMode || 'light');
+  const isDark = state.prefs.themeMode === 'dark';
+  document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+  const iconWrap = document.getElementById('theme-toggle-icon');
   const btn = document.getElementById('btn-theme-toggle');
-  if (btn) {
-    btn.textContent = state.prefs.themeMode === 'dark' ? '淺色模式' : '深色模式';
+  if (iconWrap) {
+    iconWrap.innerHTML = svgIcon(isDark ? 'sun' : 'moon', 15);
+  } else if (btn) {
+    btn.innerHTML = `<span id="theme-toggle-icon" class="inline-svg-wrap" aria-hidden="true">${svgIcon(isDark ? 'sun' : 'moon', 15)}</span>`;
   }
 }
 
@@ -1938,122 +1946,122 @@ function renderHomeView() {
         </div>
       </div>
 
-      <!-- Flagship PRO Score & AI Coach Hero Banner -->
-      <div class="hero-flagship">
-        <div class="hero-score-zone">
-          <div class="gauge-wrap">
-            ${renderScoreGaugeSvg({ score: diag.est.score, targetScore })}
-          </div>
-          <div class="hero-score-meta">
-            <div class="hero-split-scores">
-              <div class="hero-subscore-pill">
-                <span class="hero-subscore-label">LISTENING</span>
-                <span class="hero-subscore-val">${diag.est.lc ?? 0}</span>
+      <!-- Top Asymmetric Bento Grid: Left Executive Score Card + Right Check-in & 2x2 KPIs -->
+      <div class="home-bento-top">
+        <div class="hero-flagship">
+          <div class="hero-top-split">
+            <div class="gauge-wrap">
+              ${renderScoreGaugeSvg({ score: diag.est.score, targetScore })}
+            </div>
+            <div class="hero-right-stack">
+              <div class="hero-split-scores">
+                <div class="hero-subscore-pill">
+                  <span class="hero-subscore-label">LISTENING</span>
+                  <span class="hero-subscore-val">${diag.est.lc ?? 0}</span>
+                </div>
+                <div class="hero-subscore-pill">
+                  <span class="hero-subscore-label">READING</span>
+                  <span class="hero-subscore-val">${diag.est.rc ?? 0}</span>
+                </div>
+                <span class="hero-countdown-badge">
+                  ${currentScoreVal === 0
+                    ? `尚未測驗 · 距目標 ${targetScore} 分`
+                    : scoreGap > 0
+                      ? `距目標尚差 ${scoreGap} 分`
+                      : `已超越目標 +${Math.abs(scoreGap)} 分`}
+                </span>
               </div>
-              <div class="hero-subscore-pill">
-                <span class="hero-subscore-label">READING</span>
-                <span class="hero-subscore-val">${diag.est.rc ?? 0}</span>
+
+              <div style="display:flex; align-items:center; gap:0.65rem; flex-wrap:wrap;">
+                ${renderCustomMenu({
+                  menuId: 'hero-target-score',
+                  kicker: '目標分數',
+                  currentValue: String(targetScore),
+                  variant: 'hero',
+                  ariaLabel: '設定多益目標分數',
+                  options: targetScoreOptions
+                })}
+                <button class="btn btn-hero-ghost btn-sm" data-action="open-placement-intro">
+                  重新測驗落點
+                </button>
               </div>
-              <span class="hero-countdown-badge">
-                ${currentScoreVal === 0
-                  ? `尚未測驗 · 距目標 ${targetScore} 分`
-                  : scoreGap > 0
-                    ? `距目標尚差 ${scoreGap} 分`
-                    : `已超越目標 +${Math.abs(scoreGap)} 分`}
-              </span>
-            </div>
 
-            <div class="hero-goal-controls" style="justify-content:space-between;">
-              ${renderCustomMenu({
-                menuId: 'hero-target-score',
-                kicker: '目標分數',
-                currentValue: String(targetScore),
-                variant: 'hero',
-                ariaLabel: '設定多益目標分數',
-                options: targetScoreOptions
-              })}
-              <span style="font-size:0.76rem; color:rgba(255,255,255,0.75);">
-                依每次單字與聽讀作答即時校正預測落點
-              </span>
+              <div class="hero-weak-chips">
+                ${diag.topWeak.map((w) => `<span class="hero-weak-chip">${esc(w.short)} ${w.pct}%</span>`).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-coach-strip">
+            <div style="flex:1; min-width:210px;">
+              <div class="hero-coach-kicker" style="margin-bottom:0.15rem;">AI 智慧診斷教練</div>
+              <div style="font-size:0.88rem; font-weight:700; line-height:1.4; color:rgba(255,255,255,0.95);">${esc(diag.coachHeadline)}</div>
+            </div>
+            <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+              <button id="btn-hero-ai-drill" class="btn btn-gold btn-sm" data-action="start-ai-drill">
+                ${svgIcon(isProUnlocked(state) ? 'bolt' : 'lock', 14)} AI 弱點特訓 (5題)${proPillHtml()}
+              </button>
+              <button class="btn btn-hero-ghost btn-sm" data-action="go-route" data-route="analytics">
+                能力雷達${proPillHtml()}
+              </button>
             </div>
           </div>
         </div>
 
-        <div class="hero-coach-zone">
-          <div>
-            <div class="hero-coach-kicker">AI 智慧診斷教練 · 即時推題</div>
-            <h2 class="hero-coach-title">${esc(diag.coachHeadline)}</h2>
-            <div class="hero-weak-chips">
-              ${diag.topWeak.map((w) => `<span class="hero-weak-chip">${esc(w.short)} ${w.pct}%</span>`).join('')}
+        <div class="home-companion-col">
+          <div class="checkin-home-card ${checkSummary.checkedInToday ? 'is-checked' : ''}">
+            <div style="display:flex; align-items:center; gap:0.75rem; flex:1; min-width:190px;">
+              <div class="checkin-streak-badge">
+                <span class="checkin-streak-num">${checkSummary.checkInStreak}</span>
+                <span class="checkin-streak-lbl">打卡天</span>
+              </div>
+              <div>
+                <div style="font-weight:800; font-size:0.92rem; line-height:1.35;">
+                  ${checkSummary.checkedInToday
+                    ? `今日已打卡（${esc(stripEmoji(checkSummary.todayRecord?.mood || '專注高效'))}）`
+                    : '每日學習打卡挑戰'}
+                </div>
+                <div style="font-size:0.77rem; color:var(--text-secondary); margin-top:0.12rem;">
+                  累積 ${checkSummary.totalCheckIns} 天 · 補簽卡 ${checkSummary.makeupCardsLeft} 張
+                </div>
+              </div>
+            </div>
+            <div>
+              ${!checkSummary.checkedInToday ? `
+                <button id="btn-home-quick-checkin" class="btn btn-primary btn-sm" data-action="open-checkin-modal">立即打卡</button>
+              ` : `
+                <button id="btn-home-view-calendar" class="btn btn-secondary btn-sm" data-action="open-checkin-modal">打卡月曆</button>
+              `}
             </div>
           </div>
-          <div class="hero-coach-actions">
-            <button id="btn-hero-ai-drill" class="btn btn-gold btn-sm" data-action="start-ai-drill">
-              ${svgIcon(isProUnlocked(state) ? 'bolt' : 'lock', 14)} 啟動 AI 弱點補強特訓 (5 題)${proPillHtml()}
-            </button>
-            <button class="btn btn-hero-ghost btn-sm" data-action="go-route" data-route="analytics">
-              七大能力雷達與曲線${proPillHtml()}
-            </button>
+
+          <div class="home-kpi-grid">
+            <div class="metric-item">
+              <div class="metric-label">今日完成總量</div>
+              <div class="metric-value">${today.wordsReviewed + today.questionsAnswered}</div>
+              <div class="metric-note">單字 ${today.wordsReviewed} · 聽 ${today.listeningAnswered} · 讀 ${today.readingAnswered}</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-label">單字熟記進度</div>
+              <div class="metric-value">${masteredWords} <span style="font-size:0.95rem; font-weight:600; color:var(--text-muted);">/ ${allVocab.length}</span></div>
+              <div class="metric-note">待複習 ${dueCount} · 新字 ${unseenCount}</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-label">金證配速達標率</div>
+              <div class="metric-value">${diag.paceSummary.onPacePct !== null ? `${diag.paceSummary.onPacePct}%` : '—'}</div>
+              <div class="metric-note">超時拖慢題 ${diag.paceSummary.overPaceItems.length} 題</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-label">活躍連勝 ＆ 錯題</div>
+              <div class="metric-value">${streak} 天</div>
+              <div class="metric-note">待訂正錯題 ${unresolvedCount} 題</div>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- Daily Check-in Banner Card -->
-      <div class="checkin-home-card ${checkSummary.checkedInToday ? 'is-checked' : ''}">
-        <div style="display:flex; align-items:center; gap:0.85rem; flex:1; min-width:230px;">
-          <div class="checkin-streak-badge">
-            <span class="checkin-streak-num">${checkSummary.checkInStreak}</span>
-            <span class="checkin-streak-lbl">打卡天</span>
-          </div>
-          <div>
-            <div style="font-weight:800; font-size:0.98rem;">
-              ${checkSummary.checkedInToday
-                ? `今日已完成學習打卡（${esc(stripEmoji(checkSummary.todayRecord?.mood || '專注高效'))}）`
-                : (today.wordsReviewed + today.questionsAnswered > 0
-                  ? `今日已累積 ${today.wordsReviewed + today.questionsAnswered} 次練習，可立即蓋章完成今日打卡`
-                  : '每日學習打卡挑戰：完成練習後蓋章累積連勝里程碑')}
-            </div>
-            <div style="font-size:0.81rem; color:var(--text-secondary); margin-top:0.15rem;">
-              ${checkSummary.checkedInToday && checkSummary.todayRecord?.note
-                ? `今日小記：「${esc(checkSummary.todayRecord.note)}」 · 可用補簽卡 ${checkSummary.makeupCardsLeft} 張`
-                : `累積打卡 ${checkSummary.totalCheckIns} 天 · 擁有補簽卡 ${checkSummary.makeupCardsLeft} 張（滿 7 天再送 1 張）`}
-            </div>
-          </div>
-        </div>
-        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
-          ${!checkSummary.checkedInToday ? `
-            <button id="btn-home-quick-checkin" class="btn btn-primary" data-action="open-checkin-modal">立即打卡蓋章</button>
-          ` : `
-            <button id="btn-home-view-calendar" class="btn btn-secondary" data-action="open-checkin-modal">查看打卡月曆與分享戰報</button>
-          `}
-        </div>
-      </div>
-
-      <!-- Compact 4-Metric KPI Strip -->
-      <div class="summary-strip">
-        <div class="metric-item">
-          <div class="metric-label">今日完成總量</div>
-          <div class="metric-value">${today.wordsReviewed + today.questionsAnswered}</div>
-          <div class="metric-note">單字 ${today.wordsReviewed} · 聽力 ${today.listeningAnswered} · 閱讀 ${today.readingAnswered}</div>
-        </div>
-        <div class="metric-item">
-          <div class="metric-label">單字庫熟記進度</div>
-          <div class="metric-value">${masteredWords} / ${allVocab.length}</div>
-          <div class="metric-note">今日待複習 ${dueCount} · 新字 ${unseenCount}</div>
-        </div>
-        <div class="metric-item">
-          <div class="metric-label">金色證書配速達標率</div>
-          <div class="metric-value">${diag.paceSummary.onPacePct !== null ? `${diag.paceSummary.onPacePct}%` : '—'}</div>
-          <div class="metric-note">超時拖慢題 ${diag.paceSummary.overPaceItems.length} 題</div>
-        </div>
-        <div class="metric-item">
-          <div class="metric-label">連續活躍天數</div>
-          <div class="metric-value">${streak} 天</div>
-          <div class="metric-note">待訂正錯題 ${unresolvedCount} 題</div>
-        </div>
-      </div>
-
-      <!-- Interactive Daily 4-Step Guided Routine -->
+      <!-- Lower 2-Column Workspace: Left 4-Step Routine + Right Sticky PRO Matrix -->
+      <div class="home-workspace-grid">
       <div class="routine-section" aria-labelledby="routine-section-title">
         <div class="routine-toolbar">
           <div class="routine-toolbar-main">
@@ -2165,80 +2173,65 @@ function renderHomeView() {
           }).join('')}
         </div>
 
-        <div class="home-pro-showcase" aria-labelledby="home-pro-title">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
-            <div>
-              <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
-                <h3 id="home-pro-title" style="margin:0; font-size:0.98rem; font-weight:800;">PRO 旗艦進階功能專區</h3>
-                <span class="tag ${isProUnlocked(state) ? 'tag-gold' : 'tag-part'}">
-                  ${isProUnlocked(state) ? 'PRO 已啟用 · 6 大進階訓練全數開放' : '目前為標準版 · 輸入序號可解鎖 6 大進階功能'}
-                </span>
-              </div>
-              <p style="margin:0.22rem 0 0; font-size:0.81rem; color:var(--text-secondary);">
-                免費標準版已開放 3,000 單字卡、<strong>文章點字即查字典</strong>、<strong>24 單元常考文法公式館</strong>與 ${QUESTION_INDEX.size} 題庫；PRO 版解鎖下方進階提分工具：
-              </p>
-            </div>
-            <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
-              <button class="btn ${isProUnlocked(state) ? 'btn-secondary' : 'btn-primary'} btn-sm" data-action="open-pro-modal">
-                ${svgIcon(isProUnlocked(state) ? 'shield-check' : 'lock', 13)}
-                ${isProUnlocked(state) ? '查看 PRO 授權與說明' : '輸入序號啟用 PRO'}
-              </button>
-              <button class="btn btn-ghost btn-sm" data-action="open-placement-intro">重新測驗預估分數</button>
-              <button class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="open-reset-modal">${svgIcon('trash', 13)} 清除資料</button>
-            </div>
-          </div>
+      </div>
 
-          <div class="home-pro-grid">
-            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="mock-exam">
-              <div>
-                <strong style="font-size:0.84rem;">全真計時迷你 ／ 半回模考${proPillHtml()}</strong>
-                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">15 分鐘 30 題或 45 分鐘 60 題＋仿官方成績單</span>
-              </div>
-            </button>
-            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="vocab-commute">
-              <div>
-                <strong style="font-size:0.84rem;">通勤免動手自動連播隨身聽${proPillHtml()}</strong>
-                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">單字發音→停頓回想→中文與例句自動連播</span>
-              </div>
-            </button>
-            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="analytics">
-              <div>
-                <strong style="font-size:0.84rem;">AI 七大能力雷達與曲線${proPillHtml()}</strong>
-                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">診斷 P1–P7、字彙與配速弱點百分比</span>
-              </div>
-            </button>
-            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="ai-drill">
-              <div>
-                <strong style="font-size:0.84rem;">AI 弱點補強 5 題特訓${proPillHtml()}</strong>
-                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">自動挑選錯題、超時題與最低分題型</span>
-              </div>
-            </button>
-            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="vocab-speed">
-              <div>
-                <strong style="font-size:0.84rem;">單字 10 秒限時快刷${proPillHtml()}</strong>
-                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">訓練考場直覺秒殺反應與連對加成</span>
-              </div>
-            </button>
-            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="vocab-audio">
-              <div>
-                <strong style="font-size:0.84rem;">隨機口音聽音辨字 ＆ 拼寫${proPillHtml()}</strong>
-                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">四國隨機口音辨識與聽寫拼字檢核</span>
-              </div>
-            </button>
-            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="listening-studio">
-              <div>
-                <strong style="font-size:0.84rem;">單句循環精聽 ＆ 口說跟讀${proPillHtml()}</strong>
-                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">無限單句循環、關鍵字挖空與發音比對</span>
-              </div>
-            </button>
-            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="exam-overpace">
-              <div>
-                <strong style="font-size:0.84rem;">計時模考 ＆ 超時題提速${proPillHtml()}</strong>
-                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">整回模擬交卷與超時拖慢題專項重練</span>
-              </div>
-            </button>
-          </div>
+      <!-- Right Sticky Sidebar: Balanced 2x4 PRO Feature Matrix & Quick Tools -->
+      <aside class="home-pro-sidebar" aria-labelledby="home-pro-title">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap;">
+          <h2 id="home-pro-title" style="margin:0; font-size:1rem; font-weight:800;">PRO 進階工具箱</h2>
+          <span class="tag ${isProUnlocked(state) ? 'tag-gold' : 'tag-part'}">
+            ${isProUnlocked(state) ? 'PRO 已啟用' : '標準版'}
+          </span>
         </div>
+        <p style="margin:0.3rem 0 0; font-size:0.79rem; color:var(--text-secondary); line-height:1.45;">
+          免費版已內建 <strong>點字即查字典</strong>、<strong>24 單元文法館</strong> 與 ${QUESTION_INDEX.size} 題庫；點擊下方工具可直達或輸入序號啟用 PRO：
+        </p>
+
+        <div class="pro-sidebar-grid">
+          <button type="button" class="pro-sidebar-item" data-action="jump-pro-feature" data-target="mock-exam">
+            <strong>計時迷你／半回模考${proPillHtml()}</strong>
+            <span>30題／60題＋仿官方成績單</span>
+          </button>
+          <button type="button" class="pro-sidebar-item" data-action="jump-pro-feature" data-target="vocab-commute">
+            <strong>通勤自動連播隨身聽${proPillHtml()}</strong>
+            <span>免動手唸單字・中文與例句</span>
+          </button>
+          <button type="button" class="pro-sidebar-item" data-action="jump-pro-feature" data-target="analytics">
+            <strong>七大能力雷達與曲線${proPillHtml()}</strong>
+            <span>P1–P7 弱點診斷與成長趨勢</span>
+          </button>
+          <button type="button" class="pro-sidebar-item" data-action="jump-pro-feature" data-target="ai-drill">
+            <strong>AI 弱點補強 5 題${proPillHtml()}</strong>
+            <span>自動鎖定錯題與最低分題型</span>
+          </button>
+          <button type="button" class="pro-sidebar-item" data-action="jump-pro-feature" data-target="vocab-speed">
+            <strong>單字 10 秒限時快刷${proPillHtml()}</strong>
+            <span>訓練考場秒殺反應與連對</span>
+          </button>
+          <button type="button" class="pro-sidebar-item" data-action="jump-pro-feature" data-target="vocab-audio">
+            <strong>聽音辨字 ＆ 拼寫${proPillHtml()}</strong>
+            <span>隨機四國口音辨識與聽寫</span>
+          </button>
+          <button type="button" class="pro-sidebar-item" data-action="jump-pro-feature" data-target="listening-studio">
+            <strong>單句循環 ＆ 口說跟讀${proPillHtml()}</strong>
+            <span>關鍵字挖空盲聽與發音評測</span>
+          </button>
+          <button type="button" class="pro-sidebar-item" data-action="jump-pro-feature" data-target="exam-overpace">
+            <strong>超時拖慢題提速特訓${proPillHtml()}</strong>
+            <span>集中消滅超過標準秒數題目</span>
+          </button>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.45rem; flex-wrap:wrap; padding-top:0.65rem; border-top:1px solid var(--border-subtle);">
+          <button class="btn ${isProUnlocked(state) ? 'btn-secondary' : 'btn-primary'} btn-sm" data-action="open-pro-modal">
+            ${svgIcon(isProUnlocked(state) ? 'shield-check' : 'lock', 13)}
+            ${isProUnlocked(state) ? 'PRO 功能總覽' : '輸入序號啟用 PRO'}
+          </button>
+          <button class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="open-reset-modal">
+            ${svgIcon('trash', 13)} 清除資料
+          </button>
+        </div>
+      </aside>
       </div>
     </section>
   `;
@@ -2394,19 +2387,19 @@ function renderVocabView() {
       <div>
         <h1 class="page-heading">多益單字庫與記憶特訓中心</h1>
         <p class="page-subheading">
-          總詞庫共 <strong>${allVocab.length}</strong> 個高頻商務字彙 · 目前選用「<strong>${esc(activeBookMeta.title)}</strong>」（待複習 ${dueCount} · 新字 ${unseenCount}）
+          總詞庫 <strong>${allVocab.length}</strong> 字 · 目前選用「<strong>${esc(activeBookMeta.title)}</strong>」（待複習 ${dueCount} · 新字 ${unseenCount}）
         </p>
       </div>
-      <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
-        <button class="btn btn-primary btn-sm" data-action="open-custom-word-modal">${svgIcon('plus', 14)} 新增自訂生字${proPillHtml()}</button>
-        <div class="segmented-tabs" role="tablist">
-          <button id="tab-vocab-books" class="seg-btn ${ui.vocabMode === 'books' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="books">主題單字書</button>
-          <button id="tab-vocab-glossary" class="seg-btn ${ui.vocabMode === 'glossary' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="glossary">完整單字庫</button>
-          <button id="tab-vocab-srs" class="seg-btn ${ui.vocabMode === 'srs' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="srs">SRS 記憶卡</button>
-          <button id="tab-vocab-speed" class="seg-btn ${ui.vocabMode === 'speed' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="speed">限時快刷${proPillHtml()}</button>
-          <button id="tab-vocab-audio" class="seg-btn ${ui.vocabMode === 'audio' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="audio">聽音辨字${proPillHtml()}</button>
-          <button id="tab-vocab-commute" class="seg-btn ${ui.vocabMode === 'commute' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="commute">自動連播${proPillHtml()}</button>
-        </div>
+      <button class="btn btn-primary btn-sm" data-action="open-custom-word-modal">${svgIcon('plus', 14)} 新增自訂生字${proPillHtml()}</button>
+    </div>
+    <div class="subview-toolbar">
+      <div class="segmented-tabs" role="tablist">
+        <button id="tab-vocab-books" class="seg-btn ${ui.vocabMode === 'books' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="books">主題單字書</button>
+        <button id="tab-vocab-glossary" class="seg-btn ${ui.vocabMode === 'glossary' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="glossary">完整單字庫</button>
+        <button id="tab-vocab-srs" class="seg-btn ${ui.vocabMode === 'srs' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="srs">SRS 記憶卡</button>
+        <button id="tab-vocab-speed" class="seg-btn ${ui.vocabMode === 'speed' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="speed">限時快刷${proPillHtml()}</button>
+        <button id="tab-vocab-audio" class="seg-btn ${ui.vocabMode === 'audio' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="audio">聽音辨字${proPillHtml()}</button>
+        <button id="tab-vocab-commute" class="seg-btn ${ui.vocabMode === 'commute' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="commute">自動連播${proPillHtml()}</button>
       </div>
     </div>
   `;
@@ -3174,57 +3167,53 @@ function renderListeningView() {
     ]
   });
 
+  const transcriptOpen = ui.showTranscript !== null ? ui.showTranscript : allAnswered;
+
   return `
     <section>
       ${topTabs}
-      <div class="audio-console">
-        <div class="audio-controls-row">
-          <div style="display:flex; align-items:center; gap:0.55rem; flex-wrap:wrap;">
-            <button id="btn-play-listening" class="btn btn-primary" data-action="toggle-play-listening">
-              ${ui.isPlayingAudio && ui.loopingLineIdx === -1 ? `${svgIcon('stop', 13)} 停止播放` : `${svgIcon('play', 13)} 播放整組音檔`}
-            </button>
-            ${accentBadgeHtml}
-            ${rateMenuHtml}
+      <div class="quiz-toolbar">
+        <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+          <button id="btn-play-listening" class="btn btn-primary btn-sm" data-action="toggle-play-listening">
+            ${ui.isPlayingAudio && ui.loopingLineIdx === -1 ? `${svgIcon('stop', 13)} 停止播放` : `${svgIcon('play', 13)} 播放整組音檔`}
+          </button>
+          ${accentBadgeHtml}
+          ${rateMenuHtml}
+        </div>
+        <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
+          <span style="font-size:0.78rem; color:var(--text-muted);">未練 ${unseenInPart}/${sets.length}</span>
+          <button class="btn btn-secondary btn-sm" data-action="reshuffle-part-deck">隨機換題</button>
+          <button class="btn btn-secondary btn-sm" data-action="listening-prev" ${ui.listeningIndex === 0 ? 'disabled' : ''}>上一題組</button>
+          ${!atLastSet ? `
+            <button class="btn btn-primary btn-sm" data-action="listening-next">下一題組</button>
+          ` : nextPartInfo ? `
+            <button class="btn btn-primary btn-sm" data-action="set-listening-part" data-part="${nextPartInfo.part}">${esc(nextPartInfo.label)}</button>
+          ` : ''}
+        </div>
+      </div>
+
+      <div class="listening-split-layout">
+        <div class="listening-left-pane">
+          <div class="audio-console" style="margin-bottom:0.85rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+              <h2 style="margin:0; font-size:0.98rem; font-weight:800;">${esc(set.title)}</h2>
+              <button class="btn btn-secondary btn-sm" data-action="toggle-transcript">
+                ${transcriptOpen ? '收合聽力原文' : '展開原文／跟讀'}
+              </button>
+            </div>
+            ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : `
+              <p style="margin:0.55rem 0 0; font-size:0.82rem; color:var(--text-secondary);">
+                請點擊上方「播放整組音檔」聽取題目，作答後將自動於此處展開完整對話原文與 PRO 單句循環跟讀台。
+              </p>
+            `}
           </div>
-          <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
-            <span style="font-size:0.78rem; color:var(--text-muted);">未練 ${unseenInPart}/${sets.length}</span>
-            <button class="btn btn-secondary btn-sm" data-action="reshuffle-part-deck">隨機換題</button>
-            <button class="btn btn-secondary btn-sm" data-action="listening-prev" ${ui.listeningIndex === 0 ? 'disabled' : ''}>上一題組</button>
-            ${!atLastSet ? `
-              <button class="btn btn-primary btn-sm" data-action="listening-next">下一題組</button>
-            ` : nextPartInfo ? `
-              <button class="btn btn-primary btn-sm" data-action="set-listening-part" data-part="${nextPartInfo.part}">${esc(nextPartInfo.label)}</button>
-            ` : ''}
-          </div>
+          ${transcriptOpen ? renderProTranscriptStudio(set) : ''}
         </div>
 
-        <h2 style="margin:0.9rem 0 0.35rem; font-size:1.05rem;">${esc(set.title)}</h2>
-
-        ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : ''}
+        <div class="question-stack">
+          ${set.questions.map((q) => renderQuestionCardHtml(q, { showFeedback: true, blindOptions: Boolean(q.blindOptions) })).join('')}
+        </div>
       </div>
-
-      <div class="question-stack">
-        ${set.questions.map((q) => renderQuestionCardHtml(q, { showFeedback: true, blindOptions: Boolean(q.blindOptions) })).join('')}
-      </div>
-
-      ${(() => {
-        const transcriptOpen = ui.showTranscript !== null ? ui.showTranscript : allAnswered;
-        return `
-          <div style="margin-top:0.9rem;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.45rem;">
-              <button class="btn btn-secondary btn-sm" data-action="toggle-transcript">
-                ${transcriptOpen ? '收合下方聽力原文與精聽工作台' : '展開下方聽力原文 / PRO 精聽工作台'}
-              </button>
-              ${allAnswered && (!atLastSet || nextPartInfo) ? (
-                !atLastSet
-                  ? `<button class="btn btn-primary btn-sm" data-action="listening-next">前往下一題組 →</button>`
-                  : `<button class="btn btn-primary btn-sm" data-action="set-listening-part" data-part="${nextPartInfo.part}">${esc(nextPartInfo.label)}</button>`
-              ) : ''}
-            </div>
-            ${transcriptOpen ? renderProTranscriptStudio(set) : ''}
-          </div>
-        `;
-      })()}
     </section>
   `;
 }
@@ -3283,6 +3272,7 @@ function renderReadingView() {
     return `
       <section>
         ${topTabs}
+        <div class="${ui.examMode ? '' : 'part5-centered-stage'}">
         <div class="quiz-toolbar">
           <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
             <span id="live-timer-pill" class="timer-pill" data-target="${ui.examMode ? targetTotal : (currentQ.targetSeconds || 25)}">
@@ -3319,10 +3309,11 @@ function renderReadingView() {
             `}
           </div>
         ` : `
-          <div style="max-width:780px; margin:0 auto;">
+          <div>
             ${renderQuestionCardHtml({ ...currentQ, numberLabel: String(101 + ui.readingIndex) }, { showFeedback: true })}
           </div>
         `}
+        </div>
       </section>
     `;
   }
@@ -4145,11 +4136,11 @@ function renderGrammarView() {
                 <div class="collocation-list">
                   ${u.signals.map((sig) => `<span class="collocation-chip">${esc(sig)}</span>`).join('')}
                 </div>
-                <div class="example-block" style="margin:0.1rem 0;">
+                <div class="grammar-example-line">
                   <p class="example-en">${wrapTapWordsInEscapedText(esc(u.goodExample))}</p>
                   <p class="example-zh">${esc(u.translation)}</p>
                 </div>
-                <div class="trap-box">${esc(u.trapNote)}</div>
+                <div class="grammar-trap-line">${esc(u.trapNote)}</div>
               </div>
 
               <div style="display:flex; justify-content:flex-end; margin-top:0.25rem;">
@@ -4470,88 +4461,90 @@ function renderMockExamView() {
 
     return `
       <section>
-        <div class="quiz-toolbar" style="margin-bottom:0.85rem;">
-          <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
-            <span class="tag tag-gold">${M.mode === 'half' ? '60 題半回模考' : '30 題迷你模考'}</span>
-            <span class="pace-badge ${M.remainingSec <= 120 ? 'pace-slow' : 'pace-normal'}">
-              ${svgIcon('clock', 13)} 剩餘時間 <strong id="mock-countdown-readout">${formatSeconds(M.remainingSec)}</strong>
-            </span>
-            <span style="font-size:0.82rem; color:var(--text-secondary);">已答 ${answeredCount} / ${M.questions.length} 題</span>
-          </div>
-          <div style="display:flex; gap:0.45rem; align-items:center; flex-wrap:wrap;">
-            <button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="abort-mock-exam">放棄離開</button>
-            <button type="button" id="btn-submit-mock" class="btn btn-primary btn-sm" data-action="submit-mock-exam">
-              交卷產出成績單
-            </button>
-          </div>
-        </div>
+        <div class="mock-cbt-layout">
+          <div>
+            ${isListening && set?.audioLines ? `
+              <div class="audio-console" style="margin-bottom:0.9rem;">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
+                  <strong>聽力試題音檔（隨機口音：${esc(ACCENT_LABELS[getItemAccent(q.id)])}）</strong>
+                  <button type="button" class="btn btn-primary btn-sm" data-action="toggle-play-retry-audio" data-qid="${q.id}">
+                    ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 播放本題音檔`}
+                  </button>
+                </div>
+                ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : ''}
+              </div>
+            ` : ''}
 
-        <div class="surface-card" style="padding:0.8rem 1rem; margin-bottom:1rem;">
-          <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.78rem; color:var(--text-secondary);">
-            <strong>題號答題卡（點擊題號可自由跳題作答）</strong>
-            <span>藍底＝已作答 · 金框＝待檢查</span>
-          </div>
-          <div class="answer-sheet-grid">
-            ${M.questions.map((item, idx) => {
-              const cls = [
-                'sheet-num-btn',
-                M.answers[item.id] !== undefined ? 'is-answered' : '',
-                M.flagged[item.id] ? 'is-flagged' : '',
-                idx === M.cursor ? 'is-current' : ''
-              ].filter(Boolean).join(' ');
-              return `<button type="button" class="${cls}" data-action="jump-mock-q" data-idx="${idx}">${idx + 1}</button>`;
-            }).join('')}
-          </div>
-        </div>
+            ${set?.passageHtml ? `<div class="passage-pane" style="margin-bottom:0.9rem;"><div class="doc-body">${wrapTapWordsInHtml(set.passageHtml)}</div></div>` : ''}
+            ${set?.documents ? `<div class="passage-pane" style="margin-bottom:0.9rem;">${set.documents.map((d) => `<div class="doc-body">${wrapTapWordsInHtml(d.contentHtml)}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
 
-        ${isListening && set?.audioLines ? `
-          <div class="audio-console" style="margin-bottom:0.9rem;">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
-              <strong>聽力試題音檔（隨機口音：${esc(ACCENT_LABELS[getItemAccent(q.id)])}）</strong>
-              <button type="button" class="btn btn-primary btn-sm" data-action="toggle-play-retry-audio" data-qid="${q.id}">
-                ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 播放本題音檔`}
+            <article class="question-card">
+              <div class="q-header">
+                <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
+                  <span class="tag tag-part">第 ${M.cursor + 1} / ${M.questions.length} 題 · ${esc(q.part.toUpperCase())}</span>
+                  <span class="tag tag-theme">交卷後統一公布詳解</span>
+                </div>
+                <button type="button" class="preset-chip ${isFlagged ? 'active' : ''}" data-action="toggle-mock-flag" data-qid="${q.id}">
+                  ${isFlagged ? '已標記待檢查' : '標記待檢查'}
+                </button>
+              </div>
+
+              <p class="q-stem">${wrapTapWordsInEscapedText(esc(q.stem))}</p>
+
+              <div class="options-list">
+                ${q.options.map((opt, idx) => {
+                  const letter = ['(A)', '(B)', '(C)', '(D)'][idx] || '';
+                  const label = blind ? `${letter} 聽取音檔選擇最佳答案` : opt;
+                  return `
+                    <button type="button" class="option-btn ${picked === idx ? 'selected' : ''}" data-action="answer-mock-q" data-qid="${q.id}" data-idx="${idx}">
+                      <span>${esc(label)}</span>
+                      ${picked === idx ? '<span>已選</span>' : ''}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-top:1rem;">
+                <button type="button" class="btn btn-secondary btn-sm" data-action="jump-mock-q" data-idx="${Math.max(0, M.cursor - 1)}" ${M.cursor === 0 ? 'disabled' : ''}>← 上一題</button>
+                ${M.cursor < M.questions.length - 1
+                  ? `<button type="button" class="btn btn-primary btn-sm" data-action="jump-mock-q" data-idx="${M.cursor + 1}">下一題 →</button>`
+                  : `<button type="button" class="btn btn-primary btn-sm" data-action="submit-mock-exam">完成最後一題 · 立即交卷 →</button>`}
+              </div>
+            </article>
+          </div>
+
+          <aside class="surface-card mock-sidebar-pane" style="padding:1rem 1.05rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.6rem;">
+              <span class="tag tag-gold">${M.mode === 'half' ? '60 題半回卷' : '30 題迷你卷'}</span>
+              <span class="pace-badge ${M.remainingSec <= 120 ? 'pace-slow' : 'pace-normal'}">
+                ${svgIcon('clock', 12)} <strong id="mock-countdown-readout">${formatSeconds(M.remainingSec)}</strong>
+              </span>
+            </div>
+            <div style="font-size:0.78rem; color:var(--text-secondary); display:flex; justify-content:space-between; margin-bottom:0.4rem;">
+              <span>已作答 ${answeredCount} / ${M.questions.length}</span>
+              <span>金框＝待檢查</span>
+            </div>
+            <div class="answer-sheet-grid" style="margin-bottom:0.9rem;">
+              ${M.questions.map((item, idx) => {
+                const cls = [
+                  'sheet-num-btn',
+                  M.answers[item.id] !== undefined ? 'is-answered' : '',
+                  M.flagged[item.id] ? 'is-flagged' : '',
+                  idx === M.cursor ? 'is-current' : ''
+                ].filter(Boolean).join(' ');
+                return `<button type="button" class="${cls}" data-action="jump-mock-q" data-idx="${idx}">${idx + 1}</button>`;
+              }).join('')}
+            </div>
+            <div style="display:flex; flex-direction:column; gap:0.45rem;">
+              <button type="button" id="btn-submit-mock" class="btn btn-primary" style="width:100%;" data-action="submit-mock-exam">
+                交卷產出成績單
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" style="width:100%; color:var(--danger);" data-action="abort-mock-exam">
+                放棄離開模考
               </button>
             </div>
-            ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : ''}
-          </div>
-        ` : ''}
-
-        ${set?.passageHtml ? `<div class="passage-pane" style="margin-bottom:0.9rem;"><div class="doc-body">${wrapTapWordsInHtml(set.passageHtml)}</div></div>` : ''}
-        ${set?.documents ? `<div class="passage-pane" style="margin-bottom:0.9rem;">${set.documents.map((d) => `<div class="doc-body">${wrapTapWordsInHtml(d.contentHtml)}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
-
-        <article class="question-card">
-          <div class="q-header">
-            <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
-              <span class="tag tag-part">第 ${M.cursor + 1} / ${M.questions.length} 題 · ${esc(q.part.toUpperCase())}</span>
-              <span class="tag tag-theme">正式模考交卷後統一公布詳解</span>
-            </div>
-            <button type="button" class="preset-chip ${isFlagged ? 'active' : ''}" data-action="toggle-mock-flag" data-qid="${q.id}">
-              ${isFlagged ? '已標記待檢查' : '標記待檢查'}
-            </button>
-          </div>
-
-          <p class="q-stem">${wrapTapWordsInEscapedText(esc(q.stem))}</p>
-
-          <div class="options-list">
-            ${q.options.map((opt, idx) => {
-              const letter = ['(A)', '(B)', '(C)', '(D)'][idx] || '';
-              const label = blind ? `${letter} 聽取音檔選擇最佳答案` : opt;
-              return `
-                <button type="button" class="option-btn ${picked === idx ? 'selected' : ''}" data-action="answer-mock-q" data-qid="${q.id}" data-idx="${idx}">
-                  <span>${esc(label)}</span>
-                  ${picked === idx ? '<span>已選</span>' : ''}
-                </button>
-              `;
-            }).join('')}
-          </div>
-
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:1rem;">
-            <button type="button" class="btn btn-secondary btn-sm" data-action="jump-mock-q" data-idx="${Math.max(0, M.cursor - 1)}" ${M.cursor === 0 ? 'disabled' : ''}>← 上一題</button>
-            ${M.cursor < M.questions.length - 1
-              ? `<button type="button" class="btn btn-primary btn-sm" data-action="jump-mock-q" data-idx="${M.cursor + 1}">下一題 →</button>`
-              : `<button type="button" class="btn btn-primary btn-sm" data-action="submit-mock-exam">完成最後一題 · 立即交卷 →</button>`}
-          </div>
-        </article>
+          </aside>
+        </div>
       </section>
     `;
   }

@@ -3437,3 +3437,334 @@ textarea:focus-visible {
 [data-theme="dark"] .ets-score-box.is-total {
   background: hsla(38, 70%, 24%, 0.28);
 }
+
+/* ==========================================================================
+   Executive Layout & Spatial Architecture Overhaul
+   ========================================================================== */
+
+/* 1. Unified 1320px Container & Header Edge Alignment */
+.header-inner,
+.main-container {
+  max-width: 1320px;
+}
+
+@media (min-width: 960px) {
+  .header-inner {
+    padding: 0 1.5rem;
+  }
+  .main-container {
+    padding: 1.4rem 1.5rem 3rem;
+  }
+}
+
+/* Mobile Header & 7-Tab Bottom Bar Zero-Overflow Fix */
+.mobile-bottom-nav {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.mob-nav-item {
+  padding: 0.32rem 0.1rem;
+  font-size: 0.65rem;
+  white-space: nowrap;
+}
+
+@media (max-width: 680px) {
+  .header-inner {
+    padding: 0 0.75rem;
+    gap: 0.35rem;
+  }
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+  }
+  .brand-title {
+    font-size: 0.92rem;
+  }
+  .header-actions {
+    gap: 0.28rem;
+  }
+  .header-actions .icon-btn {
+    height: 32px;
+    padding: 0 0.48rem;
+    font-size: 0.73rem;
+  }
+}
+
+/* Compact Routine Breadcrumb Strip */
+.routine-strip {
+  padding: 0.52rem 0.85rem;
+  margin-bottom: 0.95rem;
+  border-radius: var(--radius-sm);
+}
+
+.page-title-row {
+  margin-bottom: 1rem;
+  align-items: center;
+}
+
+.subview-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-bottom: 1.1rem;
+}
+
+/* 2. Home Dashboard: Asymmetric 2-Column Executive Layout */
+.home-bento-top {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+  margin-bottom: 1.15rem;
+}
+
+.home-bento-top .hero-flagship {
+  margin-bottom: 0;
+  padding: 1.35rem 1.45rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.1rem;
+}
+
+.hero-top-split {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+}
+
+.hero-right-stack {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.hero-coach-strip {
+  padding-top: 0.95rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.home-companion-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.home-companion-col .checkin-home-card {
+  margin-bottom: 0;
+  padding: 0.95rem 1.1rem;
+}
+
+.home-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  flex: 1;
+}
+
+.home-kpi-grid .metric-item {
+  padding: 0.85rem 1rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.home-workspace-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1.15rem;
+  align-items: start;
+}
+
+.home-workspace-grid .routine-section {
+  margin-top: 0;
+}
+
+.home-pro-sidebar {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 1.15rem 1.2rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.pro-sidebar-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem;
+  margin: 0.85rem 0;
+}
+@media (max-width: 480px) {
+  .pro-sidebar-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pro-sidebar-item {
+  padding: 0.68rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.15s ease;
+}
+.pro-sidebar-item:hover {
+  background: var(--bg-surface);
+  border-color: var(--brand-navy);
+  transform: translateY(-1px);
+}
+.pro-sidebar-item strong {
+  display: block;
+  font-size: 0.81rem;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+.pro-sidebar-item span {
+  display: block;
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+  margin-top: 0.18rem;
+  line-height: 1.35;
+}
+
+@media (min-width: 1024px) {
+  .home-bento-top {
+    grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .home-workspace-grid {
+    grid-template-columns: minmax(0, 1.58fr) minmax(0, 1fr);
+  }
+  .home-pro-sidebar {
+    position: sticky;
+    top: calc(var(--header-height) + 1rem);
+  }
+}
+
+/* 3. Vocabulary 3-Column Bookshelf & Dictionary Grid on Desktop */
+@media (min-width: 1060px) {
+  .wordbook-grid,
+  .vocab-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* 4. Listening 2-Column Side-by-Side Split on Desktop */
+.listening-split-layout {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1.15rem;
+  align-items: start;
+}
+
+.listening-split-layout .scene-frame {
+  max-width: 100%;
+  margin: 0.65rem 0 0;
+}
+
+.listening-split-layout .scene-frame svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+@media (min-width: 980px) {
+  .listening-split-layout {
+    grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.04fr);
+  }
+  .listening-left-pane {
+    position: sticky;
+    top: calc(var(--header-height) + 1rem);
+  }
+}
+
+/* 5. Reading Part 5 Edge-Aligned Centered Stage */
+.part5-centered-stage {
+  max-width: 860px;
+  margin: 0 auto;
+}
+
+/* 6. Editorial Un-Nested Grammar Cards */
+.grammar-card {
+  padding: 1.25rem 1.35rem;
+}
+.grammar-example-line {
+  padding-top: 0.65rem;
+  border-top: 1px dashed var(--border-subtle);
+}
+.grammar-example-line .example-en {
+  margin: 0 0 0.2rem;
+  font-weight: 600;
+  font-size: 0.88rem;
+  color: var(--text-primary);
+}
+.grammar-example-line .example-zh {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+.grammar-trap-line {
+  font-size: 0.79rem;
+  color: var(--danger);
+  padding-left: 0.65rem;
+  border-left: 2.5px solid var(--danger);
+  line-height: 1.45;
+}
+
+/* 7. Mock Exam 2-Column CBT Workstation Layout */
+.mock-cbt-layout {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1.15rem;
+  align-items: start;
+}
+@media (min-width: 980px) {
+  .mock-cbt-layout {
+    grid-template-columns: minmax(0, 1fr) 310px;
+  }
+  .mock-sidebar-pane {
+    position: sticky;
+    top: calc(var(--header-height) + 1rem);
+  }
+}
+
+/* Strict Zero Horizontal Overflow on Mobile (360px+) & Compact Tablet (960px+) */
+@media (max-width: 640px) {
+  #brand-pro-chip,
+  #header-checkin-text {
+    display: none;
+  }
+  #btn-open-pro {
+    padding: 0 0.52rem;
+    font-size: 0.72rem;
+  }
+}
+
+@media (max-width: 390px) {
+  #header-pro-text {
+    display: none;
+  }
+}
+
+@media (min-width: 960px) and (max-width: 1180px) {
+  #brand-pro-chip {
+    display: none;
+  }
+  .nav-tab-btn {
+    padding: 0.34rem 0.46rem;
+    font-size: 0.77rem;
+  }
+  .header-actions .icon-btn {
+    padding: 0 0.46rem;
+    font-size: 0.74rem;
+  }
+}
