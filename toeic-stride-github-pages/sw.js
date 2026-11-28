@@ -1,4 +1,4 @@
-const CACHE_NAME = 'toeic-stride-cache-v15';
+const CACHE_NAME = 'toeic-stride-cache-v16';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -41,8 +41,9 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
 
-  // Never cache GitHub API calls (Gist Cloud Sync must always hit live network)
-  if (request.url.includes('api.github.com')) return;
+  // Let cross-origin requests (e.g. GitHub Gist API, Wikimedia fallback images) hit network natively
+  const reqUrl = new URL(request.url);
+  if (reqUrl.origin !== self.location.origin) return;
 
   event.respondWith(
     caches.match(request).then((cached) => {

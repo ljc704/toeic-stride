@@ -325,10 +325,12 @@ const ui = {
     report: null
   },
 
-  // Live Timers
+  // Live Timers & Audio-Aware Question Stopwatch
   timerSec: 0,
   timerHandle: null,
-  questionStartTs: Date.now()
+  questionStartTs: Date.now(),
+  questionPausedAt: 0,
+  questionAccumMs: 0
 };
 
 let commuteTimerHandle = null;
@@ -660,19 +662,109 @@ function getOverPaceQuestionIds() {
 // ==========================================================================
 // Timer & Speed Quiz Countdown Management
 // ==========================================================================
-function resetQuestionStopwatch() {
+function resetQuestionStopwatch({ paused = false } = {}) {
+  ui.questionAccumMs = 0;
   ui.questionStartTs = Date.now();
+  ui.questionPausedAt = paused ? ui.questionStartTs : 0;
+}
+
+function pauseQuestionStopwatch() {
+  if (!ui.questionPausedAt) {
+    ui.questionAccumMs += Math.max(0, Date.now() - ui.questionStartTs);
+    ui.questionPausedAt = Date.now();
+  }
+}
+
+function resumeQuestionStopwatch({ resetIfZeroAnswers = false, currentQuestions = [] } = {}) {
+  if (
+    resetIfZeroAnswers &&
+    currentQuestions.length > 0 &&
+    currentQuestions.every((q) => ui.sessionAnswers[q.id] === undefined)
+  ) {
+    ui.questionAccumMs = 0;
+    ui.timerSec = 0;
+  }
+  ui.questionStartTs = Date.now();
+  ui.questionPausedAt = 0;
 }
 
 function getQuestionElapsedSec() {
-  return Math.max(1, Math.round((Date.now() - ui.questionStartTs) / 1000));
+  const activeMs = ui.questionPausedAt
+    ? ui.questionAccumMs
+    : ui.questionAccumMs + Math.max(0, Date.now() - ui.questionStartTs);
+  return Math.max(1, Math.round(activeMs / 1000));
 }
 
-function startTimer() {
+function getCurrentScreenQuestions() {
+  if (ui.route === 'listening' || (ui.route === 'pro' && ui.proView === 'listening-pro')) {
+    const sets = getFilteredListeningSets();
+    return sets[ui.listeningIndex]?.questions || [];
+  }
+  if (ui.route === 'reading' && !isReadingExamProActive()) {
+    const items = getFilteredReadingItems();
+    if (ui.readingPart === 'part5') {
+      const cur = items[ui.readingIndex];
+      return cur ? [cur] : [];
+    }
+    return items[ui.readingIndex]?.questions || [];
+  }
+  if (isReadingExamProActive()) {
+    const items = getFilteredReadingItems();
+    return ui.readingPart === 'part5'
+      ? items.slice(ui.readingIndex, ui.readingIndex + 20)
+      : (items[ui.readingIndex]?.questions || []);
+  }
+  if (ui.route === 'pro' && ui.proView === 'ai-drill') {
+    const q = QUESTION_INDEX.get(ui.aiDrillQueue[ui.aiDrillCursor]);
+    return q ? [q] : [];
+  }
+  if ((ui.route === 'notebook' || (ui.route === 'pro' && ui.proView === 'overpace')) && ui.retryMode) {
+    const q = QUESTION_INDEX.get(ui.retryQueue[ui.retryCursor]);
+    return q ? [q] : [];
+  }
+  if (ui.route === 'grammar' && ui.grammarDrill?.active) {
+    const q = QUESTION_INDEX.get(ui.grammarDrill.queue?.[ui.grammarDrill.cursor]);
+    return q ? [q] : [];
+  }
+  return [];
+}
+
+function areCurrentScreenQuestionsAnswered() {
+  if (isReadingExamProActive()) {
+    return Boolean(ui.examSubmitted);
+  }
+  const qs = getCurrentScreenQuestions();
+  if (!qs.length) return true;
+  return qs.every((q) => ui.sessionAnswers[q.id] !== undefined);
+}
+
+function getRecordedScreenElapsedSec() {
+  const qs = getCurrentScreenQuestions();
+  if (!qs.length) return 0;
+  let sum = 0;
+  for (const q of qs) {
+    sum += ui.sessionElapsed[q.id] || state.questionStats[q.id]?.lastTimeSec || 0;
+  }
+  return sum > 0 ? sum : ui.timerSec;
+}
+
+function startTimer({ preserveElapsed = false } = {}) {
   stopTimer();
-  ui.timerSec = 0;
-  resetQuestionStopwatch();
+  if (!preserveElapsed) {
+    ui.timerSec = 0;
+    resetQuestionStopwatch({ paused: ui.isPlayingAudio });
+  }
+  if (areCurrentScreenQuestionsAnswered()) {
+    return;
+  }
   ui.timerHandle = setInterval(() => {
+    if (areCurrentScreenQuestionsAnswered()) {
+      stopTimer();
+      return;
+    }
+    if (ui.isPlayingAudio || ui.isRecordingShadow) {
+      return;
+    }
     ui.timerSec += 1;
     const timerEl = document.getElementById('live-timer-readout');
     const pillEl = document.getElementById('live-timer-pill');
@@ -691,6 +783,102 @@ function stopTimer() {
     clearInterval(ui.timerHandle);
     ui.timerHandle = null;
   }
+}
+
+function syncScreenLiveTimer({ reset = false } = {}) {
+  const needsLiveTimer =
+    ui.route === 'listening' ||
+    ui.route === 'reading' ||
+    (ui.route === 'notebook' && ui.retryMode) ||
+    (ui.route === 'pro' && (
+      ui.proView === 'listening-pro' ||
+      ui.proView === 'reading-exam' ||
+      ui.proView === 'ai-drill' ||
+      (ui.proView === 'overpace' && ui.retryMode)
+    ));
+
+  if (!needsLiveTimer) {
+    stopTimer();
+    return;
+  }
+
+  if (areCurrentScreenQuestionsAnswered()) {
+    stopTimer();
+    if (reset) {
+      ui.timerSec = getRecordedScreenElapsedSec();
+    }
+    return;
+  }
+
+  if (reset) {
+    ui.timerSec = 0;
+    resetQuestionStopwatch({ paused: ui.isPlayingAudio });
+  }
+  startTimer({ preserveElapsed: true });
+}
+
+function renderLiveTimerPillHtml({
+  targetSec = 25,
+  labelPrefix = '用時',
+  targetLabel = '標準',
+  isListening = false,
+  completed = false
+} = {}) {
+  const shownSec = completed ? (getRecordedScreenElapsedSec() || ui.timerSec) : ui.timerSec;
+  if (completed) {
+    return `
+      <span id="live-timer-pill" class="timer-pill is-completed">
+        ${svgIcon('check', 13)} 已作答完成 · 用時 <span id="live-timer-readout">${formatSeconds(shownSec)}</span> / ${esc(targetLabel)} ${formatSeconds(targetSec)}
+      </span>
+    `;
+  }
+  if (isListening && (ui.isPlayingAudio || ui.isRecordingShadow)) {
+    return `
+      <span id="live-timer-pill" class="timer-pill is-paused" data-target="${targetSec}">
+        ${svgIcon('volume', 13)} 音檔播放中（暫停計時）· <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span> / ${esc(targetLabel)} ${formatSeconds(targetSec)}
+      </span>
+    `;
+  }
+  const overCls = targetSec > 0 && ui.timerSec > targetSec ? ' over-pace' : '';
+  return `
+    <span id="live-timer-pill" class="timer-pill${overCls}" data-target="${targetSec}">
+      ${svgIcon('clock', 13)} ${esc(labelPrefix)} <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span> / ${esc(targetLabel)} ${formatSeconds(targetSec)}${isListening ? '（不含播音）' : ''}
+    </span>
+  `;
+}
+
+function renderPart1SceneHtml(set) {
+  if (!set) return '';
+  if (set.photoUrl) {
+    const remoteAttr = set.photoRemoteUrl ? ` data-remote-src="${esc(set.photoRemoteUrl)}"` : '';
+    return `
+      <figure class="scene-frame scene-photo-figure">
+        <div class="scene-photo-wrap">
+          <img
+            src="${esc(set.photoUrl)}"${remoteAttr}
+            alt="${esc(set.photoAlt || set.title || 'Part 1 題目照片')}"
+            class="scene-photo-img"
+            loading="eager"
+            decoding="async"
+          />
+          ${set.sceneSvg ? `<div class="scene-svg-fallback" hidden>${set.sceneSvg}</div>` : ''}
+        </div>
+        ${set.photoCredit ? `
+          <figcaption class="scene-photo-credit">
+            <span>圖片來源：${set.photoSourceUrl
+              ? `<a href="${esc(set.photoSourceUrl)}" target="_blank" rel="noopener noreferrer">${esc(set.photoCredit)}</a>`
+              : esc(set.photoCredit)
+            }</span>
+            <span>僅供個人學習練習使用</span>
+          </figcaption>
+        ` : ''}
+      </figure>
+    `;
+  }
+  if (set.sceneSvg) {
+    return `<div class="scene-frame">${set.sceneSvg}</div>`;
+  }
+  return '';
 }
 
 function isProSpeedMode() {
@@ -806,6 +994,7 @@ function stopMockTimer() {
 }
 
 function stopAllAudioAndRecorders() {
+  const wasPlaying = ui.isPlayingAudio || ui.isRecordingShadow;
   stopCommuteAutoPlay();
   stopSpeech();
   stopShadowingCapture();
@@ -819,6 +1008,9 @@ function stopAllAudioAndRecorders() {
   ui.loopCycle = 0;
   ui.isRecordingShadow = false;
   ui.shadowingLineIdx = -1;
+  if (wasPlaying) {
+    resumeQuestionStopwatch();
+  }
 }
 
 // Navigation & Badges
@@ -851,21 +1043,7 @@ export function navigate(route) {
     ui.mock.stage = 'lobby';
   }
   ui.route = route;
-  resetQuestionStopwatch();
-
-  const needsLiveTimer =
-    route === 'reading' ||
-    (route === 'pro' && (
-      ui.proView === 'reading-exam' ||
-      ui.proView === 'ai-drill' ||
-      (ui.proView === 'overpace' && ui.retryMode)
-    ));
-
-  if (needsLiveTimer) {
-    startTimer();
-  } else {
-    stopTimer();
-  }
+  syncScreenLiveTimer({ reset: true });
 
   if (route === 'pro' && ui.proView === 'vocab-speed' && isProUnlocked(state)) {
     if (!ui.vocabQuiz || ui.vocabQuiz.chosenIdx !== null || ui.vocabQuiz.timedOut) {
@@ -1680,12 +1858,15 @@ function renderPlacementView() {
                   ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 播放音檔`}
                 </button>
               </div>
-              ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : ''}
+              ${renderPart1SceneHtml(set)}
             </div>` : ''}
           ${set?.passageHtml ? `<div class="passage-pane" style="margin-bottom:0.6rem;"><div class="doc-body">${wrapTapWordsInHtml(set.passageHtml)}</div></div>` : ''}
           ${set?.documents ? `<div class="passage-pane" style="margin-bottom:0.6rem;">${set.documents.map((d) => `<div class="doc-body">${wrapTapWordsInHtml(d.contentHtml)}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
 
-          <p class="q-stem" style="margin:0.2rem 0;">${wrapTapWordsInEscapedText(esc(q.stem))}</p>
+          <p class="q-stem" style="margin:0.2rem 0;">
+            ${wrapTapWordsInEscapedText(esc(q.stem))}
+            ${hasAnswered && q.stemZh && q.part !== 'part1' ? `<span class="q-stem-zh">中譯：${esc(q.stemZh)}</span>` : ''}
+          </p>
 
           ${hasAnswered ? `
             <div class="instant-verdict ${isCorrect ? 'is-correct' : 'is-wrong'}" role="status">
@@ -1711,7 +1892,10 @@ function renderPlacementView() {
               }
               return `
                 <button class="${cls}" data-action="answer-placement" data-qid="${q.id}" data-idx="${idx}" ${hasAnswered ? 'disabled' : ''}>
-                  <span>${esc(label)}</span>
+                  <span class="option-text-stack">
+                    <span>${esc(label)}</span>
+                    ${hasAnswered && q.optionsZh?.[idx] ? `<span class="option-zh-sub">中譯：${esc(q.optionsZh[idx])}</span>` : ''}
+                  </span>
                   ${hasAnswered && idx === q.answer ? '<span>正解</span>' : ''}
                   ${hasAnswered && idx === chosen && chosen !== q.answer ? '<span>誤選</span>' : ''}
                 </button>
@@ -1722,7 +1906,7 @@ function renderPlacementView() {
           ${hasAnswered ? `
             <div class="explanation-panel" style="margin-top:0.35rem;">
               ${q.spokenPrompt ? `<p><strong>題目原文：</strong>${esc(q.spokenPrompt)}</p>` : ''}
-              ${q.translation ? `<p><strong>中譯：</strong>${esc(q.translation)}</p>` : ''}
+              ${(q.stemZh || q.translation) ? `<p><strong>中譯：</strong>${esc(q.stemZh || q.translation)}</p>` : ''}
               <p><strong>解析：</strong>${esc(q.explanation)}</p>
             </div>
           ` : ''}
@@ -3047,8 +3231,9 @@ function renderProVocabToolView() {
 // ==========================================================================
 function renderPaceBadgeHtml(q, reveal) {
   const targetSec = getTargetSecondsForQuestion(q);
+  const isListeningQ = ['part1', 'part2', 'part3', 'part4'].includes(q.part);
   if (!reveal) {
-    return `<span class="tag tag-theme" title="金色證書建議作答秒數">建議 ${targetSec}s</span>`;
+    return `<span class="tag tag-theme" title="${isListeningQ ? '建議思考秒數（音檔播放期間自動暫停不計時）' : '金色證書建議作答秒數'}">${isListeningQ ? `建議思考 ${targetSec}s（不含播音）` : `建議 ${targetSec}s`}</span>`;
   }
   const recordedSec = ui.sessionElapsed[q.id] || state.questionStats[q.id]?.lastTimeSec;
   if (!recordedSec) return '';
@@ -3070,6 +3255,7 @@ function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
   const reveal = showFeedback && (isExamReading ? ui.examSubmitted : hasAnswered);
   const saved = isBookmarked(state.savedQuestions, q.id);
   const noteObj = state.notes[q.id];
+  const stemZhText = q.stemZh || q.translation || '';
 
   return `
     <article class="question-card" id="qcard-${q.id}">
@@ -3085,7 +3271,10 @@ function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
         </button>
       </div>
 
-      <p class="q-stem">${wrapTapWordsInEscapedText(esc(q.stem))}</p>
+      <p class="q-stem">
+        ${wrapTapWordsInEscapedText(esc(q.stem))}
+        ${reveal && q.stemZh && q.part !== 'part1' && q.part !== 'part2' ? `<span class="q-stem-zh">題目中譯：${esc(q.stemZh)}</span>` : ''}
+      </p>
 
       ${reveal ? (() => {
         const isCorrect = chosen === q.answer;
@@ -3123,10 +3312,14 @@ function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
           }
 
           const disabledAttr = (!isExamReading && hasAnswered) || (isExamReading && ui.examSubmitted) ? 'disabled' : '';
+          const optZh = q.optionsZh?.[idx];
 
           return `
             <button class="${cls}" data-action="answer-question" data-qid="${q.id}" data-idx="${idx}" ${disabledAttr}>
-              <span>${esc(displayLabel)}</span>
+              <span class="option-text-stack">
+                <span>${esc(displayLabel)}</span>
+                ${reveal && optZh ? `<span class="option-zh-sub">中譯：${esc(optZh)}</span>` : ''}
+              </span>
               ${reveal && idx === q.answer ? '<span>正解</span>' : ''}
               ${reveal && idx === chosen && chosen !== q.answer ? '<span>誤選</span>' : ''}
             </button>
@@ -3137,7 +3330,7 @@ function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
       ${reveal ? `
         <div class="explanation-panel">
           ${q.spokenPrompt ? `<p><strong>題目原文：</strong>${esc(q.spokenPrompt)}</p>` : ''}
-          ${q.translation ? `<p><strong>中譯：</strong>${esc(q.translation)}</p>` : ''}
+          ${stemZhText ? `<p><strong>題目中譯：</strong>${esc(stemZhText)}</p>` : ''}
           <p><strong>AI 詳解：</strong>${esc(q.explanation)}</p>
           ${q.keyVocab?.length ? `<p><strong>核心字彙：</strong>${esc(q.keyVocab.join(' 、 '))}</p>` : ''}
           <div class="note-editor">
@@ -3177,7 +3370,7 @@ function renderStandardTranscriptBox(set) {
     <div class="transcript-box">
       <div class="transcript-studio-header">
         <div>
-          <strong style="font-size:0.86rem;">聽力完整對話原文</strong>
+          <strong style="font-size:0.86rem;">聽力完整原文與中文翻譯</strong>
           <span style="font-size:0.76rem; color:var(--text-muted); margin-left:0.4rem;">點擊任一英文單字可即時查字典，或點擊單句重聽</span>
         </div>
       </div>
@@ -3187,8 +3380,11 @@ function renderStandardTranscriptBox(set) {
           <div class="transcript-line-pro ${isSpeaking ? 'speaking' : ''}" data-transcript-idx="${idx}">
             <div class="transcript-line-main">
               <div class="transcript-line-text">
-                <strong style="color:var(--brand-navy);">${esc(line.speaker)}:</strong>
-                ${wrapTapWordsInEscapedText(esc(line.text))}
+                <div>
+                  <strong style="color:var(--brand-navy);">${esc(line.speaker)}:</strong>
+                  ${wrapTapWordsInEscapedText(esc(line.text))}
+                </div>
+                ${line.zh ? `<div class="transcript-line-zh">${esc(line.zh)}</div>` : ''}
               </div>
               <div class="transcript-line-actions">
                 <button class="line-ctrl-btn" data-action="play-single-line" data-line-idx="${idx}" title="單句朗讀一次">
@@ -3209,7 +3405,7 @@ function renderProTranscriptStudio(set) {
     <div class="transcript-box">
       <div class="transcript-studio-header">
         <div>
-          <strong style="font-size:0.86rem;">PRO 單句無限循環與口說跟讀工作台</strong>
+          <strong style="font-size:0.86rem;">PRO 單句無限循環與口說跟讀工作台（附中文對照）</strong>
           <span style="font-size:0.76rem; color:var(--text-muted); margin-left:0.4rem;">支援關鍵字挖空、全盲聽與麥克風跟讀吻合度評測</span>
         </div>
         <div class="preset-group" role="group" aria-label="原文遮蔽模式切換">
@@ -3230,8 +3426,15 @@ function renderProTranscriptStudio(set) {
           <div class="transcript-line-pro ${isSpeaking ? 'speaking' : ''}" data-transcript-idx="${idx}">
             <div class="transcript-line-main">
               <div class="transcript-line-text">
-                <strong style="color:var(--brand-navy);">${esc(line.speaker)}:</strong>
-                ${formatMaskedTranscriptHtml(line.text, activeMask)}
+                <div>
+                  <strong style="color:var(--brand-navy);">${esc(line.speaker)}:</strong>
+                  ${formatMaskedTranscriptHtml(line.text, activeMask)}
+                </div>
+                ${line.zh ? (
+                  activeMask === 'blind'
+                    ? `<div class="transcript-line-zh"><span class="blind-blur" data-action="toggle-reveal-mask" title="點擊切換顯示中譯">${esc(line.zh)}</span></div>`
+                    : `<div class="transcript-line-zh">${esc(line.zh)}</div>`
+                ) : ''}
               </div>
               <div class="transcript-line-actions">
                 <button class="line-ctrl-btn" data-action="play-single-line" data-line-idx="${idx}" title="單句朗讀一次">
@@ -3297,8 +3500,8 @@ function renderListeningWorkspace({ proStudio = false } = {}) {
         <h1 class="page-heading">${proStudio ? 'PRO 單句循環精聽・挖空盲聽 ＆ 口說跟讀室' : 'Step 2 · 聽力隨機多口音訓練室'}</h1>
         <p class="page-subheading">
           ${proStudio
-            ? '開啟關鍵字挖空、全盲聽遮罩、單句無限循環與麥克風口說跟讀吻合度評測。'
-            : `全題庫共 <strong>${QUESTION_INDEX.size}</strong> 題隨機不重複出題 · 自動隨機切換美／英／澳／加四國考場口音。`}
+            ? '開啟關鍵字挖空、全盲聽遮罩、單句無限循環與麥克風口說跟讀吻合度評測（附完整繁體中文翻譯）。'
+            : `全題庫共 <strong>${QUESTION_INDEX.size}</strong> 題隨機不重複出題 · 附完整繁體中文翻譯與實景照片 · 播音期間自動暫停計時。`}
         </p>
       </div>
       <div class="segmented-tabs" role="tablist">
@@ -3319,6 +3522,8 @@ function renderListeningWorkspace({ proStudio = false } = {}) {
   const effectiveAccent = getItemAccent(set.id);
   const allAnswered = set.questions.every((q) => ui.sessionAnswers[q.id] !== undefined);
   const unseenInPart = sets.filter((s) => !isBankItemAttempted(s)).length;
+  const setTargetSec = set.questions.reduce((acc, q) => acc + getTargetSecondsForQuestion(q), 0);
+  const sceneHtml = renderPart1SceneHtml(set);
 
   const accentBadgeHtml = `
     <button type="button" class="btn btn-secondary btn-sm" data-action="reroll-listening-accent" title="點擊重新隨機抽換四國口音">
@@ -3350,6 +3555,13 @@ function renderListeningWorkspace({ proStudio = false } = {}) {
           </button>
           ${accentBadgeHtml}
           ${rateMenuHtml}
+          ${renderLiveTimerPillHtml({
+            targetSec: setTargetSec,
+            labelPrefix: '思考用時',
+            targetLabel: '建議',
+            isListening: true,
+            completed: allAnswered
+          })}
         </div>
         <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
           <span style="font-size:0.78rem; color:var(--text-muted);">未練 ${unseenInPart}/${sets.length}</span>
@@ -3370,15 +3582,15 @@ function renderListeningWorkspace({ proStudio = false } = {}) {
               <h2 style="margin:0; font-size:0.98rem; font-weight:800;">${esc(set.title)}</h2>
               ${!proStudio ? `
                 <button class="btn btn-secondary btn-sm" data-action="toggle-transcript">
-                  ${transcriptOpen ? '收合聽力原文' : '展開聽力原文'}
+                  ${transcriptOpen ? '收合原文與中譯' : '展開原文與中譯'}
                 </button>
               ` : ''}
             </div>
-            ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : `
+            ${sceneHtml || `
               <p style="margin:0.55rem 0 0; font-size:0.82rem; color:var(--text-secondary);">
                 ${proStudio
                   ? '可於下方直接切換「關鍵字挖空／全盲聽跟讀」，或對任意單句啟動無限循環與口說跟讀評測。'
-                  : '請點擊上方「播放整組音檔」聽取題目，作答完成後將自動於下方展開完整對話原文。'}
+                  : '請點擊上方「播放整組音檔」聽取題目（播音中不計時），作答完成後將自動展開完整英文原文與中文解釋。'}
               </p>
             `}
           </div>
@@ -3446,6 +3658,7 @@ function renderReadingWorkspace({ examBatchMode = false } = {}) {
     const targetTotal = examSlice.reduce((acc, q) => acc + (q.targetSeconds || 25), 0);
     const currentQ = items[ui.readingIndex];
     const atLastItem = ui.readingIndex >= items.length - 1;
+    const p5Completed = examBatchMode ? Boolean(ui.examSubmitted) : (ui.sessionAnswers[currentQ.id] !== undefined);
 
     return `
       <section>
@@ -3453,10 +3666,13 @@ function renderReadingWorkspace({ examBatchMode = false } = {}) {
         <div class="${examBatchMode ? '' : 'part5-centered-stage'}">
           <div class="quiz-toolbar">
             <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
-              <span id="live-timer-pill" class="timer-pill" data-target="${examBatchMode ? targetTotal : (currentQ.targetSeconds || 25)}">
-                ${svgIcon('clock', 13)} 用時 <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span>
-                / 金證標準 ${formatSeconds(examBatchMode ? targetTotal : (currentQ.targetSeconds || 25))}
-              </span>
+              ${renderLiveTimerPillHtml({
+                targetSec: examBatchMode ? targetTotal : (currentQ.targetSeconds || 25),
+                labelPrefix: '用時',
+                targetLabel: '金證標準',
+                isListening: false,
+                completed: p5Completed
+              })}
               ${examBatchMode ? `<span class="tag tag-gold">本回共 ${examSlice.length} 題 · 交卷後統一對答案</span>` : ''}
             </div>
             <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
@@ -3497,6 +3713,9 @@ function renderReadingWorkspace({ examBatchMode = false } = {}) {
   // Part 6 & Part 7 Split-Pane View
   const set = items[ui.readingIndex];
   const atLastSet = ui.readingIndex >= items.length - 1;
+  const setAllAnswered = examBatchMode
+    ? Boolean(ui.examSubmitted)
+    : set.questions.every((q) => ui.sessionAnswers[q.id] !== undefined);
   const passageContent = ui.readingPart === 'part6'
     ? `
       <div class="doc-badge-bar">
@@ -3523,10 +3742,13 @@ function renderReadingWorkspace({ examBatchMode = false } = {}) {
       ${topTabs}
       <div class="quiz-toolbar">
         <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
-          <span id="live-timer-pill" class="timer-pill" data-target="${set.targetSeconds || 180}">
-            ${svgIcon('clock', 13)} 本組用時 <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span>
-            / 金證建議 ${formatSeconds(set.targetSeconds || 180)}
-          </span>
+          ${renderLiveTimerPillHtml({
+            targetSec: set.targetSeconds || 180,
+            labelPrefix: '本組用時',
+            targetLabel: '金證建議',
+            isListening: false,
+            completed: setAllAnswered
+          })}
           ${examBatchMode ? `<span class="tag tag-gold">整組作答後統一對答案</span>` : ''}
         </div>
         <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
@@ -3583,6 +3805,7 @@ function renderProAiDrillView() {
   }
   const hasAnswered = ui.sessionAnswers[qId] !== undefined;
   const tSec = getTargetSecondsForQuestion(q);
+  const isListeningDrill = Boolean(q.parentSet?.audioLines);
 
   return `
     <section>
@@ -3595,11 +3818,15 @@ function renderProAiDrillView() {
       </div>
 
       <div class="quiz-toolbar">
-        <div style="display:flex; gap:0.5rem; align-items:center;">
+        <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
           <span class="tag tag-part">特訓進度 ${ui.aiDrillCursor + 1} / ${ui.aiDrillQueue.length}</span>
-          <span id="live-timer-pill" class="timer-pill" data-target="${tSec}">
-            ${svgIcon('clock', 13)} 本題計時 <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span> / 標準 ${formatSeconds(tSec)}
-          </span>
+          ${renderLiveTimerPillHtml({
+            targetSec: tSec,
+            labelPrefix: '本題計時',
+            targetLabel: '標準',
+            isListening: isListeningDrill,
+            completed: hasAnswered
+          })}
         </div>
         <div>
           ${ui.aiDrillCursor < ui.aiDrillQueue.length - 1 ? `
@@ -3618,7 +3845,7 @@ function renderProAiDrillView() {
               ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 播放本題音檔`}
             </button>
           </div>
-          ${q.parentSet.sceneSvg ? `<div class="scene-frame">${q.parentSet.sceneSvg}</div>` : ''}
+          ${renderPart1SceneHtml(q.parentSet)}
         </div>
       ` : ''}
 
@@ -3630,6 +3857,7 @@ function renderProAiDrillView() {
           ${q.parentSet.audioLines.map((line, idx) => `
             <div class="transcript-line-pro ${ui.activeAudioLine === idx ? 'speaking' : ''}" data-transcript-idx="${idx}">
               <div><strong>${esc(line.speaker)}:</strong> ${wrapTapWordsInEscapedText(esc(line.text))}</div>
+              ${line.zh ? `<div class="transcript-line-zh">${esc(line.zh)}</div>` : ''}
             </div>
           `).join('')}
         </div>
@@ -3774,6 +4002,7 @@ function renderProOverpaceView() {
     const q = QUESTION_INDEX.get(qId);
     const hasAnsweredRetry = ui.sessionAnswers[qId] !== undefined;
     const tSec = getTargetSecondsForQuestion(q);
+    const isListeningRetry = Boolean(q.parentSet?.audioLines);
     return `
       <section>
         <div class="page-title-row">
@@ -3784,11 +4013,15 @@ function renderProOverpaceView() {
           <button class="btn btn-secondary btn-sm" data-action="exit-retry">返回超時題列表</button>
         </div>
         <div class="quiz-toolbar">
-          <div style="display:flex; gap:0.5rem; align-items:center;">
+          <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
             <span class="tag tag-part">提速進度：${ui.retryCursor + 1} / ${ui.retryQueue.length}</span>
-            <span id="live-timer-pill" class="timer-pill" data-target="${tSec}">
-              ${svgIcon('clock', 13)} 本題計時 <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span> / 金證標準 ${formatSeconds(tSec)}
-            </span>
+            ${renderLiveTimerPillHtml({
+              targetSec: tSec,
+              labelPrefix: '本題計時',
+              targetLabel: '金證標準',
+              isListening: isListeningRetry,
+              completed: hasAnsweredRetry
+            })}
           </div>
           <div style="display:flex; gap:0.5rem;">
             ${ui.retryCursor < ui.retryQueue.length - 1 ? `<button class="btn btn-primary btn-sm" data-action="next-retry">下一題 →</button>` : ''}
@@ -3802,7 +4035,7 @@ function renderProOverpaceView() {
                 ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 重播本題音檔`}
               </button>
             </div>
-            ${q.parentSet.sceneSvg ? `<div class="scene-frame">${q.parentSet.sceneSvg}</div>` : ''}
+            ${renderPart1SceneHtml(q.parentSet)}
           </div>
         ` : ''}
         ${q.parentSet?.passageHtml ? `<div class="passage-pane" style="margin-bottom:1rem;"><div class="doc-body">${wrapTapWordsInHtml(q.parentSet.passageHtml)}</div></div>` : ''}
@@ -3813,6 +4046,7 @@ function renderProOverpaceView() {
             ${q.parentSet.audioLines.map((line, idx) => `
               <div class="transcript-line-pro ${ui.activeAudioLine === idx ? 'speaking' : ''}" data-transcript-idx="${idx}">
                 <div><strong>${esc(line.speaker)}:</strong> ${wrapTapWordsInEscapedText(esc(line.text))}</div>
+                ${line.zh ? `<div class="transcript-line-zh">${esc(line.zh)}</div>` : ''}
               </div>
             `).join('')}
           </div>
@@ -3898,11 +4132,22 @@ function renderNotebookView() {
     const qId = ui.retryQueue[ui.retryCursor];
     const q = QUESTION_INDEX.get(qId);
     const hasAnsweredRetry = ui.sessionAnswers[qId] !== undefined;
+    const tSec = getTargetSecondsForQuestion(q);
+    const isListeningRetry = Boolean(q.parentSet?.audioLines);
     return `
       <section>
         ${headerHtml}
         <div class="quiz-toolbar">
-          <span class="tag tag-part">重練進度：${ui.retryCursor + 1} / ${ui.retryQueue.length}</span>
+          <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+            <span class="tag tag-part">重練進度：${ui.retryCursor + 1} / ${ui.retryQueue.length}</span>
+            ${renderLiveTimerPillHtml({
+              targetSec: tSec,
+              labelPrefix: '本題用時',
+              targetLabel: '建議',
+              isListening: isListeningRetry,
+              completed: hasAnsweredRetry
+            })}
+          </div>
           <div style="display:flex; gap:0.5rem;">
             <button class="btn btn-secondary btn-sm" data-action="exit-retry">結束重練返回列表</button>
             ${ui.retryCursor < ui.retryQueue.length - 1 ? `<button class="btn btn-primary btn-sm" data-action="next-retry">下一題 →</button>` : ''}
@@ -3916,7 +4161,7 @@ function renderNotebookView() {
                 ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 重播本題音檔`}
               </button>
             </div>
-            ${q.parentSet.sceneSvg ? `<div class="scene-frame">${q.parentSet.sceneSvg}</div>` : ''}
+            ${renderPart1SceneHtml(q.parentSet)}
           </div>
         ` : ''}
         ${q.parentSet && q.parentSet.passageHtml ? `<div class="passage-pane" style="margin-bottom:1rem;"><div class="doc-body">${wrapTapWordsInHtml(q.parentSet.passageHtml)}</div></div>` : ''}
@@ -3927,6 +4172,7 @@ function renderNotebookView() {
             ${q.parentSet.audioLines.map((line, idx) => `
               <div class="transcript-line-pro ${ui.activeAudioLine === idx ? 'speaking' : ''}" data-transcript-idx="${idx}">
                 <div><strong>${esc(line.speaker)}:</strong> ${wrapTapWordsInEscapedText(esc(line.text))}</div>
+                ${line.zh ? `<div class="transcript-line-zh">${esc(line.zh)}</div>` : ''}
               </div>
             `).join('')}
           </div>
@@ -4281,7 +4527,7 @@ function renderGrammarView() {
                 ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 播放音檔`}
               </button>
             </div>
-            ${q.parentSet.sceneSvg ? `<div class="scene-frame">${q.parentSet.sceneSvg}</div>` : ''}
+            ${renderPart1SceneHtml(q.parentSet)}
           </div>
         ` : ''}
         ${q.parentSet?.passageHtml ? `<div class="passage-pane" style="margin-bottom:1rem;"><div class="doc-body">${wrapTapWordsInHtml(q.parentSet.passageHtml)}</div></div>` : ''}
@@ -4620,9 +4866,11 @@ function renderMockExamView() {
                   </div>
                 </div>
                 <p class="q-stem">${wrapTapWordsInEscapedText(esc(q.spokenPrompt || q.stem))}</p>
-                <p style="font-size:0.86rem; color:var(--success); font-weight:700; margin:0.3rem 0;">正確答案：${esc(q.options[q.answer])}</p>
+                <p style="font-size:0.86rem; color:var(--success); font-weight:700; margin:0.3rem 0;">
+                  正確答案：${esc(q.options[q.answer])}${q.optionsZh?.[q.answer] ? `（${esc(q.optionsZh[q.answer])}）` : ''}
+                </p>
                 <div class="explanation-panel" style="margin-top:0.55rem;">
-                  ${q.translation ? `<p><strong>中譯：</strong>${esc(q.translation)}</p>` : ''}
+                  ${(q.stemZh || q.translation) ? `<p><strong>題目中譯：</strong>${esc(q.stemZh || q.translation)}</p>` : ''}
                   <p><strong>解析：</strong>${esc(q.explanation)}</p>
                 </div>
               </article>
@@ -4655,7 +4903,7 @@ function renderMockExamView() {
                     ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 播放本題音檔`}
                   </button>
                 </div>
-                ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : ''}
+                ${renderPart1SceneHtml(set)}
               </div>
             ` : ''}
 
@@ -5357,7 +5605,7 @@ async function handleActionClick(btn) {
       ui.readingIndex = 0;
       ui.examSubmitted = false;
     }
-    resetQuestionStopwatch();
+    syncScreenLiveTimer({ reset: true });
     renderMain();
     showToast('已從未練題池隨機抽換新題');
     return;
@@ -5917,7 +6165,7 @@ async function handleActionClick(btn) {
   if (action === 'next-ai-drill') {
     stopAllAudioAndRecorders();
     ui.aiDrillCursor = Math.min(ui.aiDrillQueue.length - 1, ui.aiDrillCursor + 1);
-    startTimer();
+    syncScreenLiveTimer({ reset: true });
     renderMain();
     return;
   }
@@ -6136,7 +6384,7 @@ async function handleActionClick(btn) {
     ui.sessionAnswers = {};
     ui.sessionElapsed = {};
     ui.examSubmitted = false;
-    startTimer();
+    syncScreenLiveTimer({ reset: true });
     renderMain();
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
@@ -6144,14 +6392,14 @@ async function handleActionClick(btn) {
 
   if (action === 'reading-prev') {
     ui.readingIndex = Math.max(0, ui.readingIndex - 1);
-    if (!isReadingExamProActive()) startTimer();
+    if (!isReadingExamProActive()) syncScreenLiveTimer({ reset: true });
     renderMain();
     return;
   }
 
   if (action === 'reading-next') {
     ui.readingIndex += 1;
-    if (!isReadingExamProActive()) startTimer();
+    if (!isReadingExamProActive()) syncScreenLiveTimer({ reset: true });
     renderMain();
     return;
   }
@@ -6165,7 +6413,11 @@ async function handleActionClick(btn) {
     const qSec = getQuestionElapsedSec();
     ui.sessionAnswers[qId] = choiceIdx;
     ui.sessionElapsed[qId] = qSec;
-    resetQuestionStopwatch();
+    resetQuestionStopwatch({ paused: ui.isPlayingAudio });
+
+    if (areCurrentScreenQuestionsAnswered()) {
+      stopTimer();
+    }
 
     const isExamReading = isReadingExamProActive();
     if (!isExamReading) {
@@ -6236,7 +6488,7 @@ async function handleActionClick(btn) {
     ui.sessionAnswers = {};
     ui.sessionElapsed = {};
     ui.examSubmitted = false;
-    startTimer();
+    syncScreenLiveTimer({ reset: true });
     renderMain();
     return;
   }
@@ -6247,7 +6499,7 @@ async function handleActionClick(btn) {
     ui.listeningPart = btn.dataset.part;
     ui.listeningIndex = 0;
     ui.showTranscript = null;
-    resetQuestionStopwatch();
+    syncScreenLiveTimer({ reset: true });
     renderMain();
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
@@ -6257,7 +6509,7 @@ async function handleActionClick(btn) {
     stopAllAudioAndRecorders();
     ui.showTranscript = null;
     ui.listeningIndex += action === 'listening-next' ? 1 : -1;
-    resetQuestionStopwatch();
+    syncScreenLiveTimer({ reset: true });
     renderMain();
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
@@ -6295,6 +6547,7 @@ async function handleActionClick(btn) {
     const accent = getItemAccent(set.id);
     ui.isPlayingAudio = true;
     ui.activeAudioLine = lineIdx;
+    pauseQuestionStopwatch();
     renderMain();
     speakText(line.text, {
       accent,
@@ -6303,6 +6556,7 @@ async function handleActionClick(btn) {
       onEnd: () => {
         ui.isPlayingAudio = false;
         ui.activeAudioLine = -1;
+        resumeQuestionStopwatch();
         renderMain();
       }
     });
@@ -6327,6 +6581,7 @@ async function handleActionClick(btn) {
     ui.loopingLineIdx = lineIdx;
     ui.isPlayingAudio = true;
     ui.loopCycle = 1;
+    pauseQuestionStopwatch();
     renderMain();
 
     loopSingleLine(line, {
@@ -6340,6 +6595,7 @@ async function handleActionClick(btn) {
         ui.loopingLineIdx = -1;
         ui.isPlayingAudio = false;
         ui.loopCycle = 0;
+        resumeQuestionStopwatch();
         renderMain();
       }
     });
@@ -6353,6 +6609,7 @@ async function handleActionClick(btn) {
       stopShadowingCapture();
       ui.isRecordingShadow = false;
       ui.shadowingLineIdx = -1;
+      resumeQuestionStopwatch();
       renderMain();
       return;
     }
@@ -6367,6 +6624,7 @@ async function handleActionClick(btn) {
     const shadowKey = `${set.id}-${lineIdx}`;
     ui.isRecordingShadow = true;
     ui.shadowingLineIdx = lineIdx;
+    pauseQuestionStopwatch();
     renderMain();
 
     const started = await startShadowingCapture(line.text, {
@@ -6387,12 +6645,14 @@ async function handleActionClick(btn) {
       onError: (msg) => {
         ui.isRecordingShadow = false;
         ui.shadowingLineIdx = -1;
+        resumeQuestionStopwatch();
         showToast(msg);
         renderMain();
       },
       onFinish: ({ recognized, result }) => {
         ui.isRecordingShadow = false;
         ui.shadowingLineIdx = -1;
+        resumeQuestionStopwatch();
         const prevUrl = ui.shadowResults[shadowKey]?.audioUrl || null;
         if (recognized && result) {
           ui.shadowResults[shadowKey] = { ...result, recognized: true, audioUrl: prevUrl };
@@ -6412,6 +6672,7 @@ async function handleActionClick(btn) {
     if (!started) {
       ui.isRecordingShadow = false;
       ui.shadowingLineIdx = -1;
+      resumeQuestionStopwatch();
       renderMain();
     } else {
       showToast('請開始開口跟讀此句，唸完後點擊「完成錄音」');
@@ -6443,6 +6704,7 @@ async function handleActionClick(btn) {
     stopAllAudioAndRecorders();
     const accent = getItemAccent(set.id);
     ui.isPlayingAudio = true;
+    pauseQuestionStopwatch();
     renderMain();
 
     speakDialogue(set.audioLines, {
@@ -6457,6 +6719,8 @@ async function handleActionClick(btn) {
       onComplete: () => {
         ui.isPlayingAudio = false;
         ui.activeAudioLine = -1;
+        resumeQuestionStopwatch({ resetIfZeroAnswers: true, currentQuestions: set.questions });
+        syncScreenLiveTimer({ reset: false });
         renderMain();
       }
     });
@@ -6474,6 +6738,7 @@ async function handleActionClick(btn) {
     if (!set?.audioLines) return;
     const accent = getItemAccent(set.id);
     ui.isPlayingAudio = true;
+    pauseQuestionStopwatch();
     renderMain();
 
     speakDialogue(set.audioLines, {
@@ -6488,6 +6753,8 @@ async function handleActionClick(btn) {
       onComplete: () => {
         ui.isPlayingAudio = false;
         ui.activeAudioLine = -1;
+        resumeQuestionStopwatch({ resetIfZeroAnswers: true, currentQuestions: [q] });
+        syncScreenLiveTimer({ reset: false });
         renderMain();
       }
     });
@@ -6497,6 +6764,7 @@ async function handleActionClick(btn) {
   // Notebook & Overpace Retry Actions
   if (action === 'set-notebook-tab') {
     stopAllAudioAndRecorders();
+    stopTimer();
     ui.notebookTab = btn.dataset.tab;
     ui.retryMode = false;
     renderMain();
@@ -6527,7 +6795,7 @@ async function handleActionClick(btn) {
       delete ui.sessionAnswers[id];
       delete ui.sessionElapsed[id];
     }
-    resetQuestionStopwatch();
+    syncScreenLiveTimer({ reset: true });
     renderMain();
     return;
   }
@@ -6543,7 +6811,7 @@ async function handleActionClick(btn) {
       delete ui.sessionAnswers[id];
       delete ui.sessionElapsed[id];
     }
-    startTimer();
+    syncScreenLiveTimer({ reset: true });
     renderMain();
     return;
   }
@@ -6551,8 +6819,7 @@ async function handleActionClick(btn) {
   if (action === 'next-retry') {
     stopAllAudioAndRecorders();
     ui.retryCursor = Math.min(ui.retryQueue.length - 1, ui.retryCursor + 1);
-    if (ui.route === 'pro' && ui.proView === 'overpace') startTimer();
-    else resetQuestionStopwatch();
+    syncScreenLiveTimer({ reset: true });
     renderMain();
     return;
   }
@@ -6982,6 +7249,21 @@ function init() {
       }
     }
   });
+
+  // Graceful fallback for Part 1 real photographs -> Wikimedia CDN -> inline SVG
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || !img.classList.contains('scene-photo-img')) return;
+    const remote = img.dataset.remoteSrc;
+    if (remote && !img.dataset.triedRemote) {
+      img.dataset.triedRemote = '1';
+      img.src = remote;
+      return;
+    }
+    img.hidden = true;
+    const fallbackSvg = img.parentElement?.querySelector('.scene-svg-fallback');
+    if (fallbackSvg) fallbackSvg.hidden = false;
+  }, true);
 
   setupSyncModal();
   renderMain();

@@ -6,16 +6,18 @@ export function getTargetSecondsForQuestion(q) {
   if (!q) return 30;
   if (q.targetSeconds) return Number(q.targetSeconds);
   if (q.parentSet?.targetSeconds && q.parentSet?.questions?.length) {
-    return Math.max(15, Math.round(q.parentSet.targetSeconds / q.parentSet.questions.length));
+    return Math.max(20, Math.round(q.parentSet.targetSeconds / q.parentSet.questions.length));
   }
+  // Note: For Listening (Part 1-4), audio playback time is paused/excluded;
+  // these targets measure post-audio thinking & selection reaction time only.
   const partDefaults = {
-    part1: 15,
-    part2: 15,
-    part3: 25,
-    part4: 25,
-    part5: 22,
-    part6: 35,
-    part7: 48
+    part1: 20,
+    part2: 20,
+    part3: 30,
+    part4: 30,
+    part5: 25,
+    part6: 40,
+    part7: 50
   };
   return partDefaults[q.part] || 30;
 }
