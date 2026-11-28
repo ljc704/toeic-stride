@@ -19,18 +19,23 @@ import {
   estimateToeicScore,
   mergeStates,
   exportStateAsJson,
+  clearUserData,
   getTodayKey,
   getTodayProgress,
   updateDailyTarget,
   applyRoutinePreset,
   updateGoalPrefs,
   DEFAULT_DAILY_TARGETS,
-  ROUTINE_PRESETS
+  ROUTINE_PRESETS,
+  needsPlacementTest,
+  completePlacementTest,
+  skipPlacementTest
 } from './services/storage.js';
 import {
   loadSyncConfig,
   clearSyncConfig,
-  syncWithCloud
+  syncWithCloud,
+  overwriteCloudGist
 } from './services/sync.js';
 import {
   speakText,
@@ -77,6 +82,26 @@ const nowInit = new Date();
 const ui = {
   route: 'home',                // 'home' | 'vocab' | 'listening' | 'reading' | 'analytics' | 'notebook'
   openMenuId: null,             // active bespoke dropdown menu id
+
+  // Data Reset Modal UI
+  resetScopes: {
+    todayProgress: true,
+    vocabSrs: true,
+    questionsAndMistakes: true,
+    checkIns: true,
+    customAndSaved: true,
+    resetAllPrefs: false,
+    syncOverwrite: true,
+    disconnectCloud: false
+  },
+  resetConfirming: false,
+  resetBusy: false,
+
+  // Initial Placement Diagnostic UI
+  glossaryLimit: 48,
+  glossarySig: '',
+  placementOpen: false,
+  placement: { stage: 'intro', idx: 0, answers: {}, elapsed: {}, summary: null },
 
   // Vocab Bank & Training UI ('books' | 'glossary' | 'srs' | 'speed' | 'audio')
   vocabMode: 'books',
@@ -186,6 +211,8 @@ function svgIcon(name, size = 14) {
       return `<svg ${attrs}><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`;
     case 'plus':
       return `<svg ${attrs}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+    case 'trash':
+      return `<svg ${attrs}><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`;
     default:
       return '';
   }
@@ -1050,6 +1077,335 @@ function renderCustomWordModalContent() {
 }
 
 // ==========================================================================
+// Bespoke Data Clear & Reset Modal Renderer
+// ==========================================================================
+function resetRuntimeSessionState() {
+  stopAllAudioAndRecorders();
+  stopSpeedQuizTimer();
+  ui.sessionAnswers = {};
+  ui.sessionElapsed = {};
+  ui.examSubmitted = false;
+  ui.currentCardId = null;
+  ui.cardFlipped = false;
+  ui.vocabQuiz = null;
+  ui.vocabCombo = 0;
+  ui.aiDrillActive = false;
+  ui.aiDrillQueue = [];
+  ui.aiDrillCursor = 0;
+  ui.retryMode = false;
+  ui.retryQueue = [];
+  ui.retryCursor = 0;
+  ui.shadowResults = {};
+}
+
+function openResetModal() {
+  const modal = document.getElementById('reset-modal');
+  if (!modal) return;
+  ui.resetConfirming = false;
+  ui.resetBusy = false;
+  renderResetModalContent();
+  modal.hidden = false;
+}
+
+function renderResetModalContent() {
+  const container = document.getElementById('reset-modal-content');
+  if (!container) return;
+
+  const today = getTodayProgress(state);
+  const todayTotal = today.wordsReviewed + today.questionsAnswered + today.mistakesResolved;
+  const srsCount = Object.keys(state.srs || {}).length;
+  const qCount = Object.keys(state.questionStats || {}).length + Object.keys(state.mistakes || {}).length;
+  const checkInCount = Object.values(state.checkIns || {}).filter((v) => v && v.checkedIn).length;
+  const customCount = getCustomVocabList().length;
+  const bookmarkNoteCount =
+    Object.keys(state.savedWords || {}).filter((k) => isBookmarked(state.savedWords, k)).length +
+    Object.keys(state.savedQuestions || {}).filter((k) => isBookmarked(state.savedQuestions, k)).length +
+    Object.keys(state.notes || {}).length;
+
+  const scopeItems = [
+    {
+      key: 'todayProgress',
+      title: '今日學習進度',
+      sub: '將今日已複習單字數、聽讀刷題數與當日預測點歸零，重新開始今日四步闖關',
+      badge: `今日 ${todayTotal} 筆`
+    },
+    {
+      key: 'vocabSrs',
+      title: '單字熟記度與 SRS 排程',
+      sub: '清除所有單字熟悉度與間隔記憶排程，單字庫恢復為未學狀態',
+      badge: `${srsCount} 字`
+    },
+    {
+      key: 'questionsAndMistakes',
+      title: '聽讀刷題・錯題本與配速統計',
+      sub: '清除 Part 1–7 作答紀錄、待訂正錯題、超時題與分數成長曲線',
+      badge: `${qCount} 筆`
+    },
+    {
+      key: 'checkIns',
+      title: '每日打卡與連勝月曆紀錄',
+      sub: '清除所有已蓋章打卡日期、心情小記與補簽紀錄',
+      badge: `${checkInCount} 天`
+    },
+    {
+      key: 'customAndSaved',
+      title: '自建生字・重點收藏與個人筆記',
+      sub: '清除手動匯入的自訂生字、收藏單字／題目與解題筆記',
+      badge: `${customCount + bookmarkNoteCount} 筆`
+    },
+    {
+      key: 'resetAllPrefs',
+      title: '目標分數與每日題數設定',
+      sub: '將目標分數（860 分）、單字書選擇與每日各步題數恢復為系統預設值',
+      badge: '偏好設定'
+    }
+  ];
+
+  const dataScopeKeys = scopeItems.map((s) => s.key);
+  const selectedDataCount = dataScopeKeys.filter((k) => ui.resetScopes[k]).length;
+  const cloudConnected = Boolean(syncCfg.token && syncCfg.gistId);
+
+  container.innerHTML = `
+    <div class="modal-header">
+      <div>
+        <h2 id="reset-modal-title" class="modal-title">清除與重設學習資料</h2>
+        <p style="margin:0.15rem 0 0; font-size:0.8rem; color:var(--text-secondary);">可自由勾選要清除的資料範圍，或一鍵將全站恢復為全新初始狀態</p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="close-reset-modal">關閉</button>
+    </div>
+
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap;">
+      <div class="preset-group" role="group" aria-label="快速選取清除範圍">
+        <span class="preset-label">快速選取：</span>
+        <button type="button" class="preset-chip" data-action="preset-reset-scopes" data-preset="all">全選所有項目</button>
+        <button type="button" class="preset-chip" data-action="preset-reset-scopes" data-preset="today">僅選今日進度</button>
+        <button type="button" class="preset-chip" data-action="preset-reset-scopes" data-preset="none">清空勾選</button>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="export-before-reset">清除前先下載備份 (.json)</button>
+    </div>
+
+    <div class="reset-scope-list" role="group" aria-label="清除資料項目清單">
+      ${scopeItems.map((item) => {
+        const checked = Boolean(ui.resetScopes[item.key]);
+        return `
+          <button
+            type="button"
+            class="reset-scope-card ${checked ? 'is-selected' : ''}"
+            data-action="toggle-reset-scope"
+            data-scope="${item.key}"
+            aria-pressed="${checked ? 'true' : 'false'}"
+          >
+            <div class="reset-scope-left">
+              <span class="reset-check-box" aria-hidden="true">${svgIcon('check', 12)}</span>
+              <div>
+                <div class="reset-scope-title">${esc(item.title)}</div>
+                <div class="reset-scope-sub">${esc(item.sub)}</div>
+              </div>
+            </div>
+            <span class="cmenu-opt-badge">${esc(item.badge)}</span>
+          </button>
+        `;
+      }).join('')}
+
+      ${cloudConnected ? `
+        <button
+          type="button"
+          class="reset-scope-card ${ui.resetScopes.syncOverwrite ? 'is-selected' : ''}"
+          data-action="toggle-reset-scope"
+          data-scope="syncOverwrite"
+          aria-pressed="${ui.resetScopes.syncOverwrite ? 'true' : 'false'}"
+        >
+          <div class="reset-scope-left">
+            <span class="reset-check-box" aria-hidden="true">${svgIcon('check', 12)}</span>
+            <div>
+              <div class="reset-scope-title">同步覆寫雲端備份檔</div>
+              <div class="reset-scope-sub">一併更新已連結的 GitHub 私密雲端同步檔，避免舊紀錄自動合併回來</div>
+            </div>
+          </div>
+          <span class="cmenu-opt-badge">雲端已連結</span>
+        </button>
+
+        <button
+          type="button"
+          class="reset-scope-card ${ui.resetScopes.disconnectCloud ? 'is-selected' : ''}"
+          data-action="toggle-reset-scope"
+          data-scope="disconnectCloud"
+          aria-pressed="${ui.resetScopes.disconnectCloud ? 'true' : 'false'}"
+        >
+          <div class="reset-scope-left">
+            <span class="reset-check-box" aria-hidden="true">${svgIcon('check', 12)}</span>
+            <div>
+              <div class="reset-scope-title">移除此裝置的雲端同步金鑰</div>
+              <div class="reset-scope-sub">登出並清除此瀏覽器儲存的 GitHub 同步憑證</div>
+            </div>
+          </div>
+          <span class="cmenu-opt-badge">憑證登出</span>
+        </button>
+      ` : ''}
+    </div>
+
+    ${!ui.resetConfirming ? `
+      <div style="display:flex; gap:0.55rem; flex-wrap:wrap; justify-content:space-between; align-items:center;">
+        <button
+          type="button"
+          class="btn btn-secondary"
+          data-action="request-full-wipe-confirm"
+        >
+          一鍵徹底重置全站資料
+        </button>
+        <button
+          type="button"
+          class="btn btn-danger"
+          data-action="request-reset-confirm"
+          ${selectedDataCount === 0 && !ui.resetScopes.disconnectCloud ? 'disabled' : ''}
+        >
+          ${svgIcon('trash', 14)} 清除已選取項目 (${selectedDataCount + (cloudConnected && ui.resetScopes.disconnectCloud ? 1 : 0)})
+        </button>
+      </div>
+    ` : `
+      <div class="reset-confirm-box" role="alert">
+        <div style="font-size:0.86rem; font-weight:700; color:var(--danger); margin-bottom:0.3rem;">
+          確認永久清除所選取的資料？
+        </div>
+        <div style="font-size:0.79rem; color:var(--text-secondary); margin-bottom:0.75rem;">
+          此操作執行後無法直接復原。若日後可能還需要目前紀錄，請先點擊上方「清除前先下載備份 (.json)」。
+        </div>
+        <div style="display:flex; gap:0.5rem; justify-content:flex-end; flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" data-action="cancel-reset-confirm" ${ui.resetBusy ? 'disabled' : ''}>取消返回</button>
+          <button id="btn-execute-reset" type="button" class="btn btn-danger btn-sm" data-action="execute-confirmed-reset" ${ui.resetBusy ? 'disabled' : ''}>
+            ${ui.resetBusy ? '正在清除資料…' : '確認永久清除'}
+          </button>
+        </div>
+      </div>
+    `}
+  `;
+}
+
+// ==========================================================================
+// INITIAL PLACEMENT DIAGNOSTIC (多益實力落點前測)
+// ==========================================================================
+const PLACEMENT_QUESTION_IDS = [
+  'l-p1-01', 'l-p2-01', 'l-p3-32', 'l-p4-71',
+  'r-p5-01', 'r-p5-04', 'r-p5-07', 'r-p5-10', 'r-p6-131', 'r-p7-147'
+];
+
+function getPlacementQuestions() {
+  return PLACEMENT_QUESTION_IDS.map((id) => QUESTION_INDEX.get(id)).filter(Boolean);
+}
+
+function resetPlacementRun() {
+  ui.placement = { stage: 'intro', idx: 0, answers: {}, elapsed: {}, summary: null };
+}
+
+function renderPlacementView() {
+  const qs = getPlacementQuestions();
+  const P = ui.placement;
+  const total = qs.length;
+
+  if (P.stage === 'result' && P.summary) {
+    const est = estimateToeicScore(state);
+    const target = state.prefs.targetScore || 860;
+    const { correctCount } = P.summary;
+    const lq = qs.filter((q) => q.id.startsWith('l-'));
+    const rq = qs.filter((q) => q.id.startsWith('r-'));
+    const lOk = lq.filter((q) => P.answers[q.id] === q.answer).length;
+    const rOk = rq.filter((q) => P.answers[q.id] === q.answer).length;
+    return `
+      <section class="placement-shell" aria-labelledby="placement-heading">
+        <div class="surface-card placement-card">
+          <div class="placement-kicker">落點前測完成</div>
+          <h1 id="placement-heading" class="page-heading">你的起始預估分數</h1>
+          <div class="gauge-wrap" style="max-width:340px; margin:0.5rem auto;">
+            ${renderScoreGaugeSvg({ score: est.score, targetScore: target })}
+          </div>
+          <div class="placement-split">
+            <div class="hero-subscore-pill"><span class="hero-subscore-label">LISTENING</span><span class="hero-subscore-val">${est.lc ?? '—'}</span></div>
+            <div class="hero-subscore-pill"><span class="hero-subscore-label">READING</span><span class="hero-subscore-val">${est.rc ?? '—'}</span></div>
+          </div>
+          <p class="page-subheading" style="text-align:center;">
+            答對 ${correctCount} / ${total} 題（聽力 ${lOk}/${lq.length}、閱讀 ${rOk}/${rq.length}）· ${esc(est.label)}<br>
+            系統已依此設定目標分數為 ${target} 分，之後每次練習都會持續校正預測。
+          </p>
+          <div class="placement-actions">
+            <button class="btn btn-primary" data-action="finish-placement">確認落點，進入今日學習計畫</button>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  if (P.stage === 'quiz' && qs[P.idx]) {
+    const q = qs[P.idx];
+    const chosen = P.answers[q.id];
+    const isLast = P.idx === total - 1;
+    const isListening = q.id.startsWith('l-');
+    const blind = q.id.startsWith('l-p1') || q.id.startsWith('l-p2');
+    const set = q.parentSet;
+    const pct = Math.round((P.idx / total) * 100);
+    return `
+      <section class="placement-shell" aria-labelledby="placement-heading">
+        <div class="surface-card placement-card">
+          <div class="placement-progress-row">
+            <h1 id="placement-heading" class="placement-qcount">第 ${P.idx + 1} / ${total} 題</h1>
+            <span class="tag ${isListening ? 'tag-part' : 'tag-theme'}">${isListening ? '聽力 Listening' : '閱讀 Reading'}</span>
+          </div>
+          <div class="placement-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+
+          ${isListening && set?.audioLines ? `
+            <div class="audio-console">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
+                <strong>${esc(set.title || '聽力題')}</strong>
+                <button class="btn btn-primary btn-sm" data-action="toggle-play-retry-audio" data-qid="${q.id}">
+                  ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 播放音檔`}
+                </button>
+              </div>
+              ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : ''}
+            </div>` : ''}
+          ${set?.passageHtml ? `<div class="passage-pane" style="margin-bottom:1rem;"><div class="doc-body">${set.passageHtml}</div></div>` : ''}
+          ${set?.documents ? `<div class="passage-pane" style="margin-bottom:1rem;">${set.documents.map((d) => `<div class="doc-body">${d.contentHtml}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
+
+          <p class="q-stem">${esc(q.stem)}</p>
+          <div class="options-list">
+            ${q.options.map((opt, idx) => {
+              const letter = ['(A)', '(B)', '(C)', '(D)'][idx] || '';
+              const label = blind ? `${letter} 點擊選擇聽到的最佳敘述` : opt;
+              return `<button class="option-btn ${chosen === idx ? 'selected' : ''}" data-action="answer-placement" data-qid="${q.id}" data-idx="${idx}">${esc(label)}</button>`;
+            }).join('')}
+          </div>
+          <div class="placement-actions">
+            ${isLast
+              ? `<button class="btn btn-primary" data-action="submit-placement" ${chosen === undefined ? 'disabled' : ''}>完成測驗，計算預估分數</button>`
+              : `<button class="btn btn-primary" data-action="next-placement" ${chosen === undefined ? 'disabled' : ''}>下一題</button>`}
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  return `
+    <section class="placement-shell" aria-labelledby="placement-heading">
+      <div class="surface-card placement-card">
+        <div class="placement-kicker">開始之前</div>
+        <h1 id="placement-heading" class="page-heading">多益實力落點前測</h1>
+        <p class="page-subheading">
+          先用 ${total} 題精選聽力與閱讀題，約 3–5 分鐘，確認你目前的預估分數（LC / RC / 總分）。
+          系統會以此校準弱點雷達與目標分數，之後每天的練習都會依此推題。
+        </p>
+        <ul class="placement-points">
+          <li>4 題聽力（照片描述、應答、對話、簡短獨白）</li>
+          <li>6 題閱讀（句子填空、短文填空、單篇閱讀）</li>
+          <li>前測不計入今日四步驟進度，可隨時在總覽重新測驗</li>
+        </ul>
+        <div class="placement-actions">
+          <button class="btn btn-primary" data-action="start-placement">開始實力前測（${total} 題）</button>
+          <button class="btn btn-ghost" data-action="skip-placement">暫時略過，直接進入首頁</button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+// ==========================================================================
 // VIEW 1: 今日學習總覽 (Flagship Home Hero + Check-in Card + Daily 4-Step Routine)
 // ==========================================================================
 function renderHomeView() {
@@ -1325,13 +1681,15 @@ function renderHomeView() {
 
         <div class="quick-links-row">
           <span style="font-size:0.83rem; color:var(--text-secondary);">
-            <strong>PRO 專項捷徑：</strong>瀏覽 10 大主題單字書、新增個人生字、限時單字快刷或練習超時題。
+            <strong>PRO 專項捷徑：</strong>瀏覽 10 大主題單字書、限時單字快刷、練習超時題或管理學習資料。
           </span>
           <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
             <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="books">主題單字書櫃</button>
             <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="speed">單字四選一快刷</button>
             <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="audio">聽音辨字測驗</button>
             <button class="btn btn-secondary btn-sm" data-action="open-overpace">超時拖慢題</button>
+            <button class="btn btn-ghost btn-sm" data-action="open-placement-intro">重新測驗預估分數</button>
+            <button class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="open-reset-modal">${svgIcon('trash', 13)} 清除資料</button>
           </div>
         </div>
       </div>
@@ -1577,6 +1935,15 @@ function renderVocabView() {
       );
     });
 
+    const sig = `${activeBookId}|${ui.vocabFilter}|${ui.vocabPosFilter}|${keyword}`;
+    if (sig !== ui.glossarySig) {
+      ui.glossarySig = sig;
+      ui.glossaryLimit = 48;
+    }
+    const visibleList = list.slice(0, ui.glossaryLimit);
+    const bookCounts = {};
+    for (const b of WORDBOOKS) bookCounts[b.id] = getWordsForBook(b.id).length;
+
     const bookMenuHtml = renderCustomMenu({
       menuId: 'glossary-book',
       kicker: '單字書',
@@ -1585,8 +1952,8 @@ function renderVocabView() {
       options: WORDBOOKS.map((b) => ({
         value: b.id,
         label: b.title,
-        triggerLabel: `${b.title} (${getWordsForBook(b.id).length})`,
-        badge: `${getWordsForBook(b.id).length} 字`
+        triggerLabel: `${b.title} (${bookCounts[b.id]})`,
+        badge: `${bookCounts[b.id]} 字`
       }))
     });
 
@@ -1614,7 +1981,7 @@ function renderVocabView() {
               ${posMenuHtml}
               <input id="vocab-search-input" type="search" class="text-input" style="flex:1; min-width:190px; height:36px;" placeholder="搜尋英文、中文、同義字或搭配詞…" value="${esc(ui.vocabSearch)}" />
             </div>
-            <span style="font-family:var(--font-mono); font-size:0.78rem; color:var(--text-muted);">顯示 ${list.length} / ${bookWords.length} 字</span>
+            <span style="font-family:var(--font-mono); font-size:0.78rem; color:var(--text-muted);">符合 ${list.length} / ${bookWords.length} 字（已載入 ${visibleList.length}）</span>
           </div>
 
           <div class="preset-group">
@@ -1636,7 +2003,7 @@ function renderVocabView() {
           </div>
         ` : `
           <div class="vocab-grid">
-            ${list.map((v) => {
+            ${visibleList.map((v) => {
               const srs = state.srs[v.id];
               const saved = isBookmarked(state.savedWords, v.id);
               const statusText = !srs ? '新單字' : srs.interval >= 3 ? `熟記 (${srs.interval}d)` : '複習中';
@@ -1663,13 +2030,17 @@ function renderVocabView() {
                     <button class="audio-pill" data-action="speak-word" data-id="${v.id}">${svgIcon('volume', 13)} 發音</button>
                   </div>
                   <div style="font-weight:800; color:var(--brand-navy); margin-bottom:0.4rem;">${esc(v.meaning)}</div>
-                  <div style="font-size:0.83rem; color:var(--text-secondary); margin-bottom:0.4rem;">${esc(v.example)}</div>
-                  <div style="font-size:0.79rem; color:var(--text-muted);">搭配：${esc(v.collocations.join(' ／ '))}</div>
+                  ${v.example ? `<div style="font-size:0.83rem; color:var(--text-secondary); margin-bottom:0.4rem;">${esc(v.example)}</div>` : (v.tip ? `<div style="font-size:0.8rem; color:var(--text-secondary); margin-bottom:0.4rem;">${esc(v.tip)}</div>` : '')}
+                  ${v.collocations.length ? `<div style="font-size:0.79rem; color:var(--text-muted);">搭配：${esc(v.collocations.join(' ／ '))}</div>` : ''}
                   ${v.synonyms ? `<div style="font-size:0.77rem; color:var(--gold-text); margin-top:0.22rem;">同義替換：${esc(v.synonyms)}</div>` : ''}
                 </article>
               `;
             }).join('')}
           </div>
+          ${list.length > visibleList.length ? `
+            <div style="display:flex; justify-content:center; margin:1.2rem 0 0.4rem;">
+              <button class="btn btn-secondary" data-action="load-more-glossary">載入更多單字（剩餘 ${list.length - visibleList.length} 字）</button>
+            </div>` : ''}
         `}
       </section>
     `;
@@ -1799,10 +2170,10 @@ function renderVocabView() {
                 <div class="collocation-list">
                   ${wordObj.collocations.map((c) => `<span class="collocation-chip">${esc(c)}</span>`).join('')}
                 </div>
-                <div class="example-block">
+                ${wordObj.example ? `<div class="example-block">
                   <p class="example-en">${esc(wordObj.example)}</p>
                   <p class="example-zh">${esc(wordObj.translation)}</p>
-                </div>
+                </div>` : ''}
                 <div style="display:flex; justify-content:flex-end; margin-top:0.75rem;">
                   <button id="btn-next-vocab-quiz" class="btn btn-primary" data-action="next-vocab-quiz">下一題單字 [空白鍵] →</button>
                 </div>
@@ -1856,15 +2227,15 @@ function renderVocabView() {
                 ${card.collocations.map((c) => `<span class="collocation-chip">${esc(c)}</span>`).join('')}
               </div>
 
-              <div class="example-block">
+              ${card.example ? `<div class="example-block">
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem;">
                   <p class="example-en">${esc(card.example)}</p>
                   <button class="audio-pill" style="flex-shrink:0;" data-action="speak-example" data-id="${card.id}">${svgIcon('volume', 13)} 朗讀例句</button>
                 </div>
                 <p class="example-zh">${esc(card.translation)}</p>
-              </div>
+              </div>` : ''}
 
-              <div class="exam-tip"><strong>多益考點提示：</strong>${esc(card.tip)}</div>
+              ${card.tip ? `<div class="exam-tip"><strong>${card.example ? '多益考點提示：' : ''}</strong>${esc(card.tip)}</div>` : ''}
 
               <div class="note-editor">
                 <input id="vocab-note-input" type="text" placeholder="新增個人記憶筆記（字根諧音、易混淆字）…" value="${esc(noteObj?.text || '')}" />
@@ -2752,7 +3123,7 @@ function renderNotebookView() {
                   </div>
                 </div>
                 <p style="color:var(--brand-navy); font-weight:700; margin:0.4rem 0;">${esc(v.pos)} ${esc(v.meaning)}</p>
-                <p style="font-size:0.85rem; color:var(--text-secondary); margin:0;">${esc(v.example)}</p>
+                ${v.example ? `<p style="font-size:0.85rem; color:var(--text-secondary); margin:0;">${esc(v.example)}</p>` : ''}
                 ${note ? `<p style="font-size:0.8rem; color:var(--gold-text); margin:0.45rem 0 0;">筆記：${esc(note)}</p>` : ''}
               </article>
             `;
@@ -2797,7 +3168,8 @@ function renderMain() {
 
   updateCheckInHeaderBadge();
 
-  if (ui.route === 'home') root.innerHTML = renderHomeView();
+  if (ui.placementOpen || needsPlacementTest(state)) root.innerHTML = renderPlacementView();
+  else if (ui.route === 'home') root.innerHTML = renderHomeView();
   else if (ui.route === 'vocab') root.innerHTML = renderVocabView();
   else if (ui.route === 'listening') root.innerHTML = renderListeningView();
   else if (ui.route === 'reading') root.innerHTML = renderReadingView();
@@ -2945,6 +3317,186 @@ async function handleActionClick(btn) {
   // Close any open custom menu when clicking other actions
   if (ui.openMenuId) {
     ui.openMenuId = null;
+  }
+
+  // Bespoke Data Clear & Reset Modal Actions
+  if (action === 'open-reset-modal') {
+    openResetModal();
+    return;
+  }
+
+  if (action === 'close-reset-modal') {
+    ui.resetConfirming = false;
+    const m = document.getElementById('reset-modal');
+    if (m) m.hidden = true;
+    return;
+  }
+
+  if (action === 'toggle-reset-scope') {
+    const key = btn.dataset.scope;
+    if (key && key in ui.resetScopes) {
+      ui.resetScopes[key] = !ui.resetScopes[key];
+      ui.resetConfirming = false;
+      renderResetModalContent();
+    }
+    return;
+  }
+
+  if (action === 'preset-reset-scopes') {
+    const preset = btn.dataset.preset;
+    const dataKeys = ['todayProgress', 'vocabSrs', 'questionsAndMistakes', 'checkIns', 'customAndSaved', 'resetAllPrefs'];
+    if (preset === 'all') {
+      for (const k of dataKeys) ui.resetScopes[k] = true;
+    } else if (preset === 'today') {
+      for (const k of dataKeys) ui.resetScopes[k] = k === 'todayProgress';
+    } else if (preset === 'none') {
+      for (const k of dataKeys) ui.resetScopes[k] = false;
+      ui.resetScopes.disconnectCloud = false;
+    }
+    ui.resetConfirming = false;
+    renderResetModalContent();
+    return;
+  }
+
+  if (action === 'export-before-reset') {
+    exportStateAsJson(state);
+    showToast('已下載目前進度的 JSON 備份檔');
+    return;
+  }
+
+  if (action === 'request-reset-confirm') {
+    ui.resetConfirming = true;
+    renderResetModalContent();
+    return;
+  }
+
+  if (action === 'request-full-wipe-confirm') {
+    for (const k of ['todayProgress', 'vocabSrs', 'questionsAndMistakes', 'checkIns', 'customAndSaved', 'resetAllPrefs']) {
+      ui.resetScopes[k] = true;
+    }
+    ui.resetConfirming = true;
+    renderResetModalContent();
+    return;
+  }
+
+  if (action === 'cancel-reset-confirm') {
+    ui.resetConfirming = false;
+    renderResetModalContent();
+    return;
+  }
+
+  if (action === 'execute-confirmed-reset') {
+    if (ui.resetBusy) return;
+    ui.resetBusy = true;
+    renderResetModalContent();
+
+    clearTimeout(autoSyncTimeout);
+    state = clearUserData(state, ui.resetScopes);
+    resetRuntimeSessionState();
+
+    const cloudConnected = Boolean(syncCfg.token && syncCfg.gistId);
+    let cloudWarn = '';
+
+    if (cloudConnected && ui.resetScopes.syncOverwrite) {
+      try {
+        await overwriteCloudGist(state, syncCfg);
+        syncCfg = loadSyncConfig();
+      } catch (err) {
+        cloudWarn = `（本機已清除，雲端覆寫略過：${err.message}）`;
+      }
+    }
+
+    if (ui.resetScopes.disconnectCloud) {
+      clearSyncConfig();
+      syncCfg = loadSyncConfig();
+    }
+
+    ui.resetBusy = false;
+    ui.resetConfirming = false;
+    const m = document.getElementById('reset-modal');
+    if (m) m.hidden = true;
+
+    ui.placementOpen = false;
+    resetPlacementRun();
+    applyThemeMode();
+    updateSyncStatusBadge();
+    updateCheckInHeaderBadge();
+    updateNavBadges();
+    renderMain();
+    showToast(`已成功清除所選學習資料${cloudWarn}`);
+    return;
+  }
+
+  // Initial Placement Diagnostic Actions
+  if (action === 'open-placement-intro') {
+    stopAllAudioAndRecorders();
+    resetPlacementRun();
+    ui.placementOpen = true;
+    ui.route = 'home';
+    renderMain();
+    window.scrollTo({ top: 0 });
+    return;
+  }
+  if (action === 'start-placement') {
+    resetPlacementRun();
+    ui.placement.stage = 'quiz';
+    resetQuestionStopwatch();
+    renderMain();
+    return;
+  }
+  if (action === 'skip-placement') {
+    stopAllAudioAndRecorders();
+    if (needsPlacementTest(state)) skipPlacementTest(state);
+    ui.placementOpen = false;
+    renderMain();
+    scheduleBackgroundSync();
+    return;
+  }
+  if (action === 'answer-placement') {
+    ui.placement.answers[btn.dataset.qid] = Number(btn.dataset.idx);
+    ui.placement.elapsed[btn.dataset.qid] = getQuestionElapsedSec();
+    renderMain();
+    return;
+  }
+  if (action === 'next-placement') {
+    stopAllAudioAndRecorders();
+    ui.placement.idx += 1;
+    resetQuestionStopwatch();
+    renderMain();
+    window.scrollTo({ top: 0 });
+    return;
+  }
+  if (action === 'submit-placement') {
+    stopAllAudioAndRecorders();
+    const qs = getPlacementQuestions();
+    let correctCount = 0;
+    for (const q of qs) {
+      const picked = ui.placement.answers[q.id];
+      if (picked === undefined) continue;
+      const ok = picked === q.answer;
+      if (ok) correctCount += 1;
+      recordQuestionAttempt(state, q.id, picked, ok, ui.placement.elapsed[q.id] || 20, {
+        isPlacement: true,
+        targetSec: getTargetSecondsForQuestion(q)
+      });
+    }
+    completePlacementTest(state, { correctCount, totalCount: qs.length });
+    ui.placement.stage = 'result';
+    ui.placement.summary = { correctCount, totalCount: qs.length };
+    ui.placementOpen = true;
+    updateNavBadges();
+    renderMain();
+    window.scrollTo({ top: 0 });
+    scheduleBackgroundSync();
+    return;
+  }
+  if (action === 'finish-placement') {
+    ui.placementOpen = false;
+    resetPlacementRun();
+    ui.route = 'home';
+    updateNavBadges();
+    renderMain();
+    return;
   }
 
   // Daily Check-in Modal Actions
@@ -3260,6 +3812,12 @@ async function handleActionClick(btn) {
     return;
   }
 
+  if (action === 'load-more-glossary') {
+    ui.glossaryLimit += 48;
+    renderMain();
+    return;
+  }
+
   if (action === 'set-vocab-filter') {
     ui.vocabFilter = btn.dataset.filter;
     renderMain();
@@ -3330,7 +3888,7 @@ async function handleActionClick(btn) {
 
   if (action === 'speak-example') {
     const v = getVocabById(btn.dataset.id);
-    if (v) speakText(v.example, { accent: state.prefs.accent, rate: state.prefs.rate });
+    if (v) speakText(v.example || v.word, { accent: state.prefs.accent, rate: state.prefs.rate });
     return;
   }
 
@@ -3838,6 +4396,10 @@ function setupSyncModal() {
 
   tabCloud?.addEventListener('click', () => switchModalTab('cloud'));
   tabFile?.addEventListener('click', () => switchModalTab('file'));
+  document.getElementById('tab-sync-reset')?.addEventListener('click', () => {
+    if (modal) modal.hidden = true;
+    openResetModal();
+  });
 
   toggleVisBtn?.addEventListener('click', () => {
     if (!tokenInput) return;
@@ -4061,6 +4623,9 @@ function init() {
   document.getElementById('btn-open-checkin')?.addEventListener('click', () => {
     openCheckInModal();
   });
+  document.getElementById('btn-open-reset')?.addEventListener('click', () => {
+    openResetModal();
+  });
 
   document.getElementById('btn-theme-toggle')?.addEventListener('click', () => {
     state.prefs.themeMode = state.prefs.themeMode === 'dark' ? 'light' : 'dark';
@@ -4081,7 +4646,8 @@ function init() {
   const delegatedContainers = [
     document.getElementById('app-main'),
     document.getElementById('checkin-modal'),
-    document.getElementById('custom-word-modal')
+    document.getElementById('custom-word-modal'),
+    document.getElementById('reset-modal')
   ];
   for (const containerEl of delegatedContainers) {
     containerEl?.addEventListener('click', (e) => {
@@ -4123,7 +4689,7 @@ function init() {
         }
         return;
       }
-      for (const modalId of ['checkin-modal', 'custom-word-modal', 'sync-modal']) {
+      for (const modalId of ['checkin-modal', 'custom-word-modal', 'sync-modal', 'reset-modal']) {
         const m = document.getElementById(modalId);
         if (m && !m.hidden) m.hidden = true;
       }

@@ -1,3 +1,5 @@
+import { EXTRA_VOCAB_LIST } from './vocab-3000.js';
+
 export const THEMES = {
   office: { id: 'office', label: '商務書信與會議', short: '書信會議' },
   hr: { id: 'hr', label: '人事與招募培訓', short: '人事招募' },
@@ -13,7 +15,7 @@ export const LEVELS = {
   gold: { id: 'gold', label: '金色證書 (750–860+)', badge: '750–860+' }
 };
 
-export const VOCAB_LIST = [
+const CORE_VOCAB_LIST = [
   // === 1. 商務書信與會議 (office) ===
   {
     id: 'v-off-01',
@@ -1719,11 +1721,13 @@ export const VOCAB_LIST = [
   }
 ];
 
+export const VOCAB_LIST = [...CORE_VOCAB_LIST, ...EXTRA_VOCAB_LIST];
+
 export const WORDBOOKS = [
   {
     id: 'all',
     title: 'ETS 多益全題庫總詞庫',
-    subtitle: '涵蓋 550–990 完整核心商務詞彙與自建生字',
+    subtitle: '3,000 字：120 字精修商務核心＋2,880 字多益高頻延伸詞彙與自建生字',
     badge: '完整總庫'
   },
   {

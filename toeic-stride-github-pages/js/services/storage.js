@@ -77,8 +77,42 @@ export function createDefaultState() {
     // 'YYYY-MM-DD' -> { checkedIn, mood, note, wordsSnap, questionsSnap, scoreSnap, isMakeup, updatedAt }
     checkIns: {},
     // 'YYYY-MM-DD' -> { score, lc, rc, updatedAt }
-    scoreHistory: {}
+    scoreHistory: {},
+    // Initial placement diagnostic status
+    placement: { completed: false, skipped: false, score: null, lc: null, rc: null, correctCount: 0, totalCount: 0, completedAt: 0 }
   };
+}
+
+export function needsPlacementTest(state) {
+  return !state.placement?.completed &&
+    !state.placement?.skipped &&
+    Object.keys(state.questionStats || {}).length === 0;
+}
+
+export function completePlacementTest(state, { correctCount, totalCount }) {
+  const est = estimateToeicScore(state);
+  state.placement = {
+    completed: true,
+    skipped: false,
+    score: est.score,
+    lc: est.lc,
+    rc: est.rc,
+    correctCount,
+    totalCount,
+    completedAt: Date.now()
+  };
+  if (est.score) {
+    state.prefs.targetScore = Math.max(state.prefs.targetScore || 0, Math.min(990, Math.ceil((est.score + 100) / 5) * 5));
+  }
+  state.updatedAt = Date.now();
+  saveState(state);
+  return state.placement;
+}
+
+export function skipPlacementTest(state) {
+  state.placement = { ...(state.placement || {}), completed: false, skipped: true, completedAt: Date.now() };
+  state.updatedAt = Date.now();
+  saveState(state);
 }
 
 function sanitizeTargets(rawTargets) {
@@ -128,7 +162,8 @@ export function loadState() {
       notes: parsed.notes || {},
       dailyLog: parsed.dailyLog || {},
       checkIns: parsed.checkIns || {},
-      scoreHistory: parsed.scoreHistory || {}
+      scoreHistory: parsed.scoreHistory || {},
+      placement: { ...base.placement, ...(parsed.placement || {}) }
     };
   } catch (err) {
     console.warn('Failed to parse local state, using defaults:', err);
@@ -322,6 +357,13 @@ export function recordQuestionAttempt(
 
   const isListening = String(questionId).startsWith('l-');
   const isReading = String(questionId).startsWith('r-');
+
+  if (meta.isPlacement) {
+    // Placement answers calibrate stats/score but never count toward today's routine
+    snapshotDailyScore(state);
+    saveState(state);
+    return;
+  }
 
   logDailyActivity(state, {
     questions: 1,
@@ -644,8 +686,17 @@ export function mergeStates(local, remote) {
     notes: {},
     dailyLog: {},
     checkIns: {},
-    scoreHistory: {}
+    scoreHistory: {},
+    placement: base.placement
   };
+  {
+    const pa = local.placement || {};
+    const pb = remote.placement || {};
+    const pick = (pb.completedAt || 0) > (pa.completedAt || 0) ? pb : pa;
+    merged.placement = { ...base.placement, ...pick };
+    if (pa.completed || pb.completed) merged.placement.completed = true;
+    if (pa.skipped || pb.skipped) merged.placement.skipped = true;
+  }
 
   // Merge keyed objects with .updatedAt
   for (const field of ['srs', 'customWords', 'questionStats', 'mistakes', 'notes', 'checkIns', 'scoreHistory']) {
@@ -703,4 +754,84 @@ export function exportStateAsJson(state) {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+/**
+ * Selective or Full Data Reset
+ */
+export function clearUserData(
+  state,
+  {
+    todayProgress = false,
+    vocabSrs = false,
+    questionsAndMistakes = false,
+    checkIns = false,
+    customAndSaved = false,
+    resetAllPrefs = false
+  } = {}
+) {
+  const isFullWipe =
+    todayProgress &&
+    vocabSrs &&
+    questionsAndMistakes &&
+    checkIns &&
+    customAndSaved &&
+    resetAllPrefs;
+
+  if (isFullWipe) {
+    const keepTheme = state?.prefs?.themeMode || 'light';
+    const fresh = createDefaultState();
+    fresh.prefs.themeMode = keepTheme;
+    saveState(fresh);
+    return fresh;
+  }
+
+  const next = { ...state };
+  const todayKey = getTodayKey();
+
+  if (todayProgress) {
+    if (next.dailyLog && next.dailyLog[todayKey]) {
+      delete next.dailyLog[todayKey];
+    }
+    if (next.scoreHistory && next.scoreHistory[todayKey]) {
+      delete next.scoreHistory[todayKey];
+    }
+  }
+
+  if (vocabSrs) {
+    next.srs = {};
+  }
+
+  if (questionsAndMistakes) {
+    next.questionStats = {};
+    next.mistakes = {};
+    next.scoreHistory = {};
+    next.dailyLog = {};
+    next.placement = createDefaultState().placement;
+  }
+
+  if (checkIns) {
+    next.checkIns = {};
+  }
+
+  if (customAndSaved) {
+    next.customWords = {};
+    next.savedWords = {};
+    next.savedQuestions = {};
+    next.notes = {};
+    if (next.prefs?.activeWordbook === 'custom_saved') {
+      next.prefs.activeWordbook = 'all';
+    }
+  }
+
+  if (resetAllPrefs) {
+    const keepTheme = next.prefs?.themeMode || 'light';
+    next.prefs = {
+      ...createDefaultState().prefs,
+      themeMode: keepTheme
+    };
+  }
+
+  saveState(next);
+  return next;
 }

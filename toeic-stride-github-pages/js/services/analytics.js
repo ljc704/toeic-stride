@@ -64,7 +64,7 @@ export function computeFullDiagnostics(state, { vocabList, questionIndex }) {
   const learningWords = srsValues.filter((w) => w.interval > 0 && w.interval < 3).length;
   const vocabPct = srsValues.length === 0
     ? 45
-    : Math.min(99, Math.max(25, Math.round(35 + ((masteredWords + learningWords * 0.5) / Math.max(1, vocabList.length)) * 68)));
+    : Math.min(99, Math.max(25, Math.round(35 + ((masteredWords + learningWords * 0.5) / Math.max(1, Math.min(vocabList.length, 400))) * 68)));
 
   // Pace efficiency dimension
   const timedAttempts = Object.entries(stats)

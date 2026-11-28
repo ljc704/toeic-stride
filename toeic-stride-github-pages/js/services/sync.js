@@ -150,3 +150,35 @@ export async function syncWithCloud(localState, customCfg = null) {
   saveSyncConfig(updatedCfg);
   return { state: mergedState, gistId, createdNew: false };
 }
+
+/**
+ * Overwrites the remote GitHub Gist directly with `state` (used when user explicitly clears data)
+ */
+export async function overwriteCloudGist(state, customCfg = null) {
+  const cfg = customCfg || loadSyncConfig();
+  const token = (cfg.token || '').trim();
+  const gistId = (cfg.gistId || '').trim();
+  if (!token || !gistId) return false;
+
+  const patchRes = await fetch(`https://api.github.com/gists/${gistId}`, {
+    method: 'PATCH',
+    headers: {
+      ...getHeaders(token),
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      files: {
+        [GIST_FILENAME]: {
+          content: JSON.stringify(state, null, 2)
+        }
+      }
+    })
+  });
+
+  if (!patchRes.ok) {
+    throw new Error(`覆寫雲端備份失敗 (${patchRes.status})`);
+  }
+
+  saveSyncConfig({ ...cfg, lastSyncAt: Date.now() });
+  return true;
+}
