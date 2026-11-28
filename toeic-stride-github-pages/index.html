@@ -38,13 +38,15 @@
 
       <!-- Tablet Landscape & Desktop Navigation -->
       <nav class="desktop-nav" aria-label="主導覽列">
-        <button id="desk-nav-home" class="nav-tab-btn active" data-nav-route="home">今日計畫</button>
+        <button id="desk-nav-home" class="nav-tab-btn active" data-nav-route="home">今日</button>
         <button id="desk-nav-vocab" class="nav-tab-btn" data-nav-route="vocab">單字庫</button>
-        <button id="desk-nav-listening" class="nav-tab-btn" data-nav-route="listening">聽力精聽</button>
-        <button id="desk-nav-reading" class="nav-tab-btn" data-nav-route="reading">閱讀配速</button>
+        <button id="desk-nav-grammar" class="nav-tab-btn" data-nav-route="grammar">文法公式</button>
+        <button id="desk-nav-listening" class="nav-tab-btn" data-nav-route="listening">聽力</button>
+        <button id="desk-nav-reading" class="nav-tab-btn" data-nav-route="reading">閱讀</button>
+        <button id="desk-nav-mock" class="nav-tab-btn" data-nav-route="mock">模擬考</button>
         <button id="desk-nav-analytics" class="nav-tab-btn" data-nav-route="analytics">AI 診斷</button>
         <button id="desk-nav-notebook" class="nav-tab-btn" data-nav-route="notebook">
-          錯題收藏
+          錯題
           <span id="desk-mistake-badge" class="nav-badge" hidden>0</span>
         </button>
       </nav>
@@ -94,7 +96,14 @@
         <rect x="4" y="4" width="16" height="16" rx="3"/>
         <path d="M8 9h8M8 13h5"/>
       </svg>
-      <span>單字庫</span>
+      <span>單字</span>
+    </button>
+    <button id="mob-nav-grammar" class="mob-nav-item" data-nav-route="grammar">
+      <svg class="mob-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+        <path d="M2 17l10 5 10-5M2 12l10 5 10-5"/>
+      </svg>
+      <span>文法</span>
     </button>
     <button id="mob-nav-listening" class="mob-nav-item" data-nav-route="listening">
       <svg class="mob-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -110,12 +119,12 @@
       </svg>
       <span>閱讀</span>
     </button>
-    <button id="mob-nav-analytics" class="mob-nav-item" data-nav-route="analytics">
+    <button id="mob-nav-mock" class="mob-nav-item" data-nav-route="mock">
       <svg class="mob-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <polygon points="12 2 21 8.5 17.5 19.5 6.5 19.5 3 8.5 12 2"/>
-        <circle cx="12" cy="11.5" r="2"/>
+        <circle cx="12" cy="12" r="9"/>
+        <polyline points="12 7 12 12 15.5 14"/>
       </svg>
-      <span>AI診斷</span>
+      <span>模考</span>
     </button>
     <button id="mob-nav-notebook" class="mob-nav-item" data-nav-route="notebook">
       <span id="mob-mistake-badge" class="mob-badge" hidden>0</span>
@@ -274,6 +283,9 @@
   <div id="pro-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pro-modal-title" hidden>
     <div id="pro-modal-content" class="modal-panel pro-modal-panel"></div>
   </div>
+
+  <!-- Tap-to-Lookup Instant Dictionary Popover -->
+  <div id="dict-popover" class="dict-popover" role="dialog" aria-label="單字即時查詢卡" hidden></div>
 
   <!-- Toast Feedback Area -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>

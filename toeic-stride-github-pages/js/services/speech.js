@@ -124,6 +124,39 @@ export function speakText(text, { accent = 'en-US', rate = 1.0, speaker = '', on
   window.speechSynthesis.speak(utter);
 }
 
+export function speakChineseText(text, { rate = 1.05, onEnd = null } = {}) {
+  if (!isSpeechSupported() || !text) {
+    if (onEnd) setTimeout(onEnd, 900);
+    return;
+  }
+  stopSpeech();
+  stopRequested = false;
+
+  const voices = refreshVoices();
+  const zhVoice =
+    voices.find((v) => v.lang && v.lang.toLowerCase().replace('_', '-').startsWith('zh-tw')) ||
+    voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('zh'));
+
+  if (!zhVoice) {
+    activeTimer = setTimeout(() => {
+      if (!stopRequested && onEnd) onEnd();
+    }, 1100);
+    return;
+  }
+
+  const utter = new SpeechSynthesisUtterance(String(text).replace(/[；;]/g, '，'));
+  utter.lang = zhVoice.lang || 'zh-TW';
+  utter.voice = zhVoice;
+  utter.rate = rate;
+  utter.onend = () => {
+    if (!stopRequested && onEnd) onEnd();
+  };
+  utter.onerror = () => {
+    if (!stopRequested && onEnd) onEnd();
+  };
+  window.speechSynthesis.speak(utter);
+}
+
 /**
  * PRO Feature: Infinite Single-Sentence Loop (abceed-style Intensive Listening)
  */

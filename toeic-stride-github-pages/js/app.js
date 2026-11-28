@@ -1,6 +1,7 @@
 import { VOCAB_LIST, THEMES, WORDBOOKS } from './data/vocab.js';
 import { PART5_QUESTIONS, PART6_PASSAGES, PART7_PASSAGES } from './data/reading.js';
 import { LISTENING_SETS } from './data/listening.js';
+import { GRAMMAR_CATEGORIES, GRAMMAR_UNITS } from './data/grammar-guide.js';
 import {
   loadState,
   saveState,
@@ -42,6 +43,7 @@ import {
 } from './services/sync.js';
 import {
   speakText,
+  speakChineseText,
   speakDialogue,
   loopSingleLine,
   stopSpeech,
@@ -77,6 +79,77 @@ for (const set of LISTENING_SETS) {
 }
 
 const STATIC_VOCAB_MAP = new Map(VOCAB_LIST.map((v) => [v.id, v]));
+const WORD_SURFACE_MAP = new Map();
+for (const v of VOCAB_LIST) {
+  const lw = v.word.toLowerCase();
+  if (!WORD_SURFACE_MAP.has(lw)) WORD_SURFACE_MAP.set(lw, v);
+}
+
+function lookupVocabBySurface(rawWord = '') {
+  const clean = String(rawWord || '').toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, '');
+  if (clean.length < 2) return null;
+
+  // Check user custom words first
+  for (const cw of Object.values(state.customWords || {})) {
+    if (cw && !cw.deleted && cw.word.toLowerCase() === clean) return cw;
+  }
+  if (WORD_SURFACE_MAP.has(clean)) return WORD_SURFACE_MAP.get(clean);
+
+  // Common English morphological candidates
+  const candidates = [];
+  if (clean.endsWith('ies') && clean.length > 4) candidates.push(clean.slice(0, -3) + 'y');
+  if (clean.endsWith('ied') && clean.length > 4) candidates.push(clean.slice(0, -3) + 'y');
+  if (clean.endsWith('es') && clean.length > 4) candidates.push(clean.slice(0, -2), clean.slice(0, -1));
+  if (clean.endsWith('s') && !clean.endsWith('ss') && clean.length > 3) candidates.push(clean.slice(0, -1));
+  if (clean.endsWith('ing') && clean.length > 5) {
+    candidates.push(clean.slice(0, -3), clean.slice(0, -3) + 'e');
+    if (clean.length > 6 && clean[clean.length - 4] === clean[clean.length - 5]) {
+      candidates.push(clean.slice(0, -4));
+    }
+  }
+  if (clean.endsWith('ed') && clean.length > 4) {
+    candidates.push(clean.slice(0, -2), clean.slice(0, -1));
+    if (clean.length > 5 && clean[clean.length - 3] === clean[clean.length - 4]) {
+      candidates.push(clean.slice(0, -3));
+    }
+  }
+  if (clean.endsWith('ly') && clean.length > 4) {
+    candidates.push(clean.slice(0, -2), clean.slice(0, -2) + 'e');
+    if (clean.endsWith('ily')) candidates.push(clean.slice(0, -3) + 'y');
+  }
+  if (clean.endsWith('er') && clean.length > 4) candidates.push(clean.slice(0, -2), clean.slice(0, -1));
+  if (clean.endsWith('est') && clean.length > 5) candidates.push(clean.slice(0, -3), clean.slice(0, -2));
+  if (clean.endsWith('ment') && clean.length > 6) candidates.push(clean.slice(0, -4), clean.slice(0, -4) + 'e');
+  if (clean.endsWith('ments') && clean.length > 7) candidates.push(clean.slice(0, -5), clean.slice(0, -5) + 'e');
+  if (clean.endsWith('ation') && clean.length > 7) candidates.push(clean.slice(0, -5), clean.slice(0, -5) + 'e');
+  if (clean.endsWith('tion') && clean.length > 6) candidates.push(clean.slice(0, -4), clean.slice(0, -3), clean.slice(0, -4) + 'te');
+
+  for (const cand of candidates) {
+    if (WORD_SURFACE_MAP.has(cand)) return WORD_SURFACE_MAP.get(cand);
+  }
+  return null;
+}
+
+function wrapTapWordsInEscapedText(escapedText = '') {
+  return String(escapedText).split(/(&[a-zA-Z0-9#]+;)/g).map((seg) => {
+    if (seg.startsWith('&') && seg.endsWith(';')) return seg;
+    return seg.replace(/\b([A-Za-z]{3,})\b/g, '<span class="tap-word" data-tap-word="$1">$1</span>');
+  }).join('');
+}
+
+function wrapTapWordsInHtml(html = '') {
+  const parts = String(html).split(/(<[^>]+>)/g);
+  let inBlankTag = false;
+  return parts.map((part) => {
+    if (part.startsWith('<')) {
+      if (part.includes('blank-tag')) inBlankTag = true;
+      else if (part.startsWith('</span')) inBlankTag = false;
+      return part;
+    }
+    if (inBlankTag) return part;
+    return wrapTapWordsInEscapedText(part);
+  }).join('');
+}
 const RAW_LISTENING_BY_PART = {
   part1: LISTENING_SETS.filter((x) => x.part === 'part1'),
   part2: LISTENING_SETS.filter((x) => x.part === 'part2'),
@@ -227,11 +300,45 @@ const ui = {
   retryQueue: [],
   retryCursor: 0,
 
+  // Feature #2: Tap-to-Lookup Dictionary Popover
+  dictWord: '',
+
+  // Feature #3: Commute Hands-Free Auto-Play (PRO)
+  commutePlaying: false,
+  commuteStage: 'idle',         // 'idle' | 'word' | 'pause' | 'meaning' | 'example'
+  commuteWordId: null,
+  commutePauseSec: 2,
+  commuteIncludeExample: true,
+  commuteCount: 0,
+
+  // Feature #4: 24-Unit TOEIC Grammar & Exam Trap Guide
+  grammarCat: 'all',
+  grammarSearch: '',
+  grammarDrill: { active: false, title: '', queue: [], cursor: 0 },
+
+  // Feature #1: Timed Mini / Half Mock Exam (PRO)
+  mock: {
+    stage: 'lobby',             // 'lobby' | 'running' | 'report'
+    mode: 'mini',               // 'mini' (15m/30Q) | 'half' (45m/60Q)
+    questions: [],
+    cursor: 0,
+    answers: {},
+    flagged: {},
+    elapsed: {},
+    remainingSec: 900,
+    totalSec: 900,
+    reviewFilter: 'wrong',      // 'wrong' | 'all'
+    report: null
+  },
+
   // Live Timers
   timerSec: 0,
   timerHandle: null,
   questionStartTs: Date.now()
 };
+
+let commuteTimerHandle = null;
+let mockTimerHandle = null;
 
 // Utility: Escape HTML & Strip Any Legacy Saved Emojis
 function esc(str = '') {
@@ -563,7 +670,24 @@ function formatSeconds(sec) {
   return `${m}:${s}`;
 }
 
+function stopCommuteAutoPlay() {
+  if (commuteTimerHandle) {
+    clearTimeout(commuteTimerHandle);
+    commuteTimerHandle = null;
+  }
+  ui.commutePlaying = false;
+  ui.commuteStage = 'idle';
+}
+
+function stopMockTimer() {
+  if (mockTimerHandle) {
+    clearInterval(mockTimerHandle);
+    mockTimerHandle = null;
+  }
+}
+
 function stopAllAudioAndRecorders() {
+  stopCommuteAutoPlay();
   stopSpeech();
   stopShadowingCapture();
   if (userAudioPlayer) {
@@ -600,8 +724,12 @@ function updateNavBadges() {
 
 export function navigate(route) {
   stopAllAudioAndRecorders();
+  closeDictPopover();
   ui.placementOpen = false;
   stopSpeedQuizTimer();
+  if (route !== 'mock' && ui.mock.stage === 'running') {
+    stopMockTimer();
+  }
   ui.route = route;
   resetQuestionStopwatch();
 
@@ -1169,6 +1297,9 @@ function resetRuntimeSessionState() {
   ui.shadowResults = {};
   ui.partDecks = {};
   ui.rolledAccents = {};
+  stopMockTimer();
+  ui.mock.stage = 'lobby';
+  ui.grammarDrill = { active: false, title: '', queue: [], cursor: 0 };
 }
 
 function proPillHtml() {
@@ -1277,17 +1408,17 @@ function renderProModalContent() {
       <div class="pro-compare-col">
         <h3>免費標準版（免序號直接使用）</h3>
         <ul>
-          <li>3,000 字多益單字庫與 SRS 間隔記憶卡</li>
-          <li>${QUESTION_INDEX.size} 題隨機不重複聽讀題庫（P1–P7）</li>
-          <li>10 題落點前測、隨機四國口音與每日打卡</li>
+          <li>3,000 字多益單字庫 ＋ 文章「點字即查」懸浮字典卡</li>
+          <li>24 單元常考文法秒殺公式館（含各考點 5 題演練）</li>
+          <li>${QUESTION_INDEX.size} 題隨機不重複題庫、落點前測與打卡</li>
         </ul>
       </div>
       <div class="pro-compare-col is-pro-col">
-        <h3>PRO 旗艦版（序號解鎖 6 大進階訓練）</h3>
+        <h3>PRO 旗艦版（序號解鎖 8 大進階功能）</h3>
         <ul>
-          <li>七大題型弱點雷達、分數曲線與 AI 5 題特訓</li>
-          <li>單字 10 秒限時快刷、聽音拼寫與自訂生字匯入</li>
-          <li>單句無限循環精聽、挖空盲聽、口說跟讀與模考交卷</li>
+          <li>15 分鐘迷你模考 ／ 45 分鐘半回模考 ＋ 仿官方成績單</li>
+          <li>通勤免動手「單字自動連播隨身聽」、限時快刷、聽音拼寫</li>
+          <li>AI 七大能力雷達、AI 弱點特訓、單句循環跟讀與超時題</li>
         </ul>
       </div>
     </div>
@@ -1295,40 +1426,40 @@ function renderProModalContent() {
     <div class="pro-feature-grid">
       ${[
         {
+          id: 'mock-exam',
+          title: '1. 全真計時迷你模考 (30題) ／ 半回模考 (60題)',
+          desc: '依 P1–P7 比例不重複抽題，附題號答題卡與待檢查標記，交卷產出仿 ETS 雙項成績單。',
+          loc: '位置：頂部「模擬考」分頁'
+        },
+        {
+          id: 'vocab-commute',
+          title: '2. 通勤免動手「自動連播磨耳朵」隨身聽',
+          desc: '自動依「隨機口音唸單字 → 停頓回想 → 朗讀中文與例句 → 下一字」背景循環播放。',
+          loc: '位置：單字庫 → 自動連播'
+        },
+        {
           id: 'analytics',
-          title: '1. AI 七大能力雷達與成長曲線',
-          desc: '自動計算 P1–P7、字彙與作答配速七維度能力百分比，對比目標分數基準線並繪製成長曲線。',
+          title: '3. AI 七大能力雷達與成長曲線',
+          desc: '自動計算 P1–P7、字彙與作答配速七維度能力百分比，對比目標分數基準線。',
           loc: '位置：頂部「AI 診斷」分頁'
         },
         {
           id: 'ai-drill',
-          title: '2. AI 智慧弱點補強特訓（5 題）',
+          title: '4. AI 智慧弱點補強特訓（5 題）',
           desc: '優先從未熟錯題、超時題與最低分題型自動抽選 5 題高投報率特訓題組。',
           loc: '位置：首頁橫幅 ／ AI 診斷頁'
         },
         {
           id: 'vocab-speed',
-          title: '3. 單字 10 秒限時四選一快刷',
-          desc: '10 秒倒數反應訓練，4.2 秒內秒殺答對自動大幅提升 SRS 熟記度。',
-          loc: '位置：單字庫 → 限時快刷'
-        },
-        {
-          id: 'vocab-audio',
-          title: '4. 隨機口音聽音辨字・拼寫挑戰 ＆ 自建字庫',
-          desc: '支援純聽發音四選一、鍵盤拼寫檢核，以及單筆／批次貼上匯入專屬生字。',
-          loc: '位置：單字庫 → 聽音辨字 ／ 新增生字'
+          title: '5. 單字 10 秒限時快刷 ＆ 聽音拼寫挑戰',
+          desc: '10 秒倒數反應訓練、純聽發音拼寫檢核，以及單筆／批次匯入自訂生字。',
+          loc: '位置：單字庫 → 限時快刷 ／ 聽音辨字'
         },
         {
           id: 'listening-studio',
-          title: '5. PRO 單句循環精聽・挖空盲聽 ＆ 跟讀評測',
-          desc: '作答後展開精聽台，支援單句無限循環、關鍵字挖空、全盲聽與麥克風口說吻合度評分。',
-          loc: '位置：聽力精聽 → 單句精聽工作台'
-        },
-        {
-          id: 'exam-overpace',
-          title: '6. 整回計時模考交卷 ＆ 超時拖慢題特訓',
-          desc: '閱讀可切換整回寫完統一批改，並自動將超出金證秒數的拖慢題收錄至超時題專區重練。',
-          loc: '位置：閱讀配速 ／ 錯題收藏 → 超時題'
+          title: '6. PRO 單句循環精聽・挖空盲聽 ＆ 超時提速',
+          desc: '支援單句無限循環、關鍵字挖空、口說跟讀吻合度評分與超時拖慢題專區重練。',
+          loc: '位置：聽力精聽 ／ 錯題 → 超時題'
         }
       ].map((f) => `
         <div class="pro-detail-card">
@@ -1687,10 +1818,10 @@ function renderPlacementView() {
               </div>
               ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : ''}
             </div>` : ''}
-          ${set?.passageHtml ? `<div class="passage-pane" style="margin-bottom:0.6rem;"><div class="doc-body">${set.passageHtml}</div></div>` : ''}
-          ${set?.documents ? `<div class="passage-pane" style="margin-bottom:0.6rem;">${set.documents.map((d) => `<div class="doc-body">${d.contentHtml}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
+          ${set?.passageHtml ? `<div class="passage-pane" style="margin-bottom:0.6rem;"><div class="doc-body">${wrapTapWordsInHtml(set.passageHtml)}</div></div>` : ''}
+          ${set?.documents ? `<div class="passage-pane" style="margin-bottom:0.6rem;">${set.documents.map((d) => `<div class="doc-body">${wrapTapWordsInHtml(d.contentHtml)}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
 
-          <p class="q-stem" style="margin:0.2rem 0;">${esc(q.stem)}</p>
+          <p class="q-stem" style="margin:0.2rem 0;">${wrapTapWordsInEscapedText(esc(q.stem))}</p>
 
           ${hasAnswered ? `
             <div class="instant-verdict ${isCorrect ? 'is-correct' : 'is-wrong'}" role="status">
@@ -2044,7 +2175,7 @@ function renderHomeView() {
                 </span>
               </div>
               <p style="margin:0.22rem 0 0; font-size:0.81rem; color:var(--text-secondary);">
-                標準版免費提供 3,000 單字卡、${QUESTION_INDEX.size} 題隨機不重複聽讀題庫與落點前測；PRO 版額外解鎖下方 6 項密集提分工具：
+                免費標準版已開放 3,000 單字卡、<strong>文章點字即查字典</strong>、<strong>24 單元常考文法公式館</strong>與 ${QUESTION_INDEX.size} 題庫；PRO 版解鎖下方進階提分工具：
               </p>
             </div>
             <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
@@ -2058,6 +2189,18 @@ function renderHomeView() {
           </div>
 
           <div class="home-pro-grid">
+            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="mock-exam">
+              <div>
+                <strong style="font-size:0.84rem;">全真計時迷你 ／ 半回模考${proPillHtml()}</strong>
+                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">15 分鐘 30 題或 45 分鐘 60 題＋仿官方成績單</span>
+              </div>
+            </button>
+            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="vocab-commute">
+              <div>
+                <strong style="font-size:0.84rem;">通勤免動手自動連播隨身聽${proPillHtml()}</strong>
+                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">單字發音→停頓回想→中文與例句自動連播</span>
+              </div>
+            </button>
             <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="analytics">
               <div>
                 <strong style="font-size:0.84rem;">AI 七大能力雷達與曲線${proPillHtml()}</strong>
@@ -2262,6 +2405,7 @@ function renderVocabView() {
           <button id="tab-vocab-srs" class="seg-btn ${ui.vocabMode === 'srs' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="srs">SRS 記憶卡</button>
           <button id="tab-vocab-speed" class="seg-btn ${ui.vocabMode === 'speed' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="speed">限時快刷${proPillHtml()}</button>
           <button id="tab-vocab-audio" class="seg-btn ${ui.vocabMode === 'audio' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="audio">聽音辨字${proPillHtml()}</button>
+          <button id="tab-vocab-commute" class="seg-btn ${ui.vocabMode === 'commute' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="commute">自動連播${proPillHtml()}</button>
         </div>
       </div>
     </div>
@@ -2458,6 +2602,79 @@ function renderVocabView() {
       </span>
     </div>
   `;
+
+  // TAB 6: PRO Hands-Free Commute Audio Player (通勤免動手自動連播隨身聽)
+  if (ui.vocabMode === 'commute') {
+    if (!ui.commuteWordId || !getVocabById(ui.commuteWordId) || !queue.some((w) => w.id === ui.commuteWordId)) {
+      ui.commuteWordId = queue[0]?.id || allVocab[0]?.id;
+    }
+    const cw = getVocabById(ui.commuteWordId) || allVocab[0];
+    const pauseMenuHtml = renderCustomMenu({
+      menuId: 'commute-pause',
+      kicker: '回想停頓',
+      currentValue: String(ui.commutePauseSec),
+      ariaLabel: '設定單字回想停頓秒數',
+      options: [
+        { value: '1.5', label: '1.5 秒（快節奏複習）', badge: '1.5s' },
+        { value: '2', label: '2.0 秒（標準回想）', badge: '2.0s' },
+        { value: '3.5', label: '3.5 秒（深度思考）', badge: '3.5s' }
+      ]
+    });
+
+    return `
+      <section>
+        ${headerHtml}
+        ${bookBanner}
+        <div class="flashcard-stage">
+          <div class="flashcard-box" style="text-align:center;">
+            <div class="card-top-bar">
+              <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
+                <span class="tag tag-gold">PRO 免動手隨身聽</span>
+                <span class="tag tag-part">本次已連播 ${ui.commuteCount} 字</span>
+              </div>
+              <div style="display:flex; gap:0.45rem; align-items:center; flex-wrap:wrap;">
+                ${pauseMenuHtml}
+                <button type="button" class="preset-chip ${ui.commuteIncludeExample ? 'active' : ''}" data-action="toggle-commute-example">
+                  ${ui.commuteIncludeExample ? '連播例句：開' : '連播例句：關'}
+                </button>
+              </div>
+            </div>
+
+            <div class="commute-stage-pills" aria-live="polite">
+              <span class="commute-stage-pill ${ui.commuteStage === 'word' ? 'is-active' : ''}">1. 隨機口音唸單字</span>
+              <span class="commute-stage-pill ${ui.commuteStage === 'pause' ? 'is-active' : ''}">2. 停頓回想 (${ui.commutePauseSec}s)</span>
+              <span class="commute-stage-pill ${ui.commuteStage === 'meaning' ? 'is-active' : ''}">3. 朗讀中文釋義</span>
+              ${ui.commuteIncludeExample ? `<span class="commute-stage-pill ${ui.commuteStage === 'example' ? 'is-active' : ''}">4. 朗讀商務例句</span>` : ''}
+            </div>
+
+            <div class="vocab-head" style="margin:1rem 0 0.6rem;">
+              <h2 class="vocab-word">${esc(cw.word)}</h2>
+              <div class="vocab-phonetic-row">
+                <span>${esc(cw.pos)}</span>
+                <span>${esc(cw.phonetic)}</span>
+              </div>
+            </div>
+
+            <p class="vocab-meaning" style="margin:0.4rem 0 0.8rem;">${esc(cw.meaning)}</p>
+            ${cw.example ? `
+              <div class="example-block" style="text-align:left; margin-bottom:1rem;">
+                <p class="example-en">${wrapTapWordsInEscapedText(esc(cw.example))}</p>
+                <p class="example-zh">${esc(cw.translation)}</p>
+              </div>
+            ` : ''}
+
+            <div style="display:flex; justify-content:center; gap:0.65rem; flex-wrap:wrap; margin-top:0.5rem;">
+              <button type="button" class="btn btn-secondary" data-action="commute-prev">上一字</button>
+              <button type="button" id="btn-toggle-commute" class="btn btn-primary" style="min-width:190px;" data-action="toggle-commute-play">
+                ${ui.commutePlaying ? `${svgIcon('stop', 13)} 暫停自動連播` : `${svgIcon('play', 13)} 開始免動手自動連播`}
+              </button>
+              <button type="button" class="btn btn-secondary" data-action="commute-next">下一字</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
 
   // TAB 4 & TAB 5: PRO Speed Quiz & Audio Dictation Quiz
   if (ui.vocabMode === 'speed' || ui.vocabMode === 'audio') {
@@ -2732,7 +2949,7 @@ function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
         </button>
       </div>
 
-      <p class="q-stem">${esc(q.stem)}</p>
+      <p class="q-stem">${wrapTapWordsInEscapedText(esc(q.stem))}</p>
 
       ${reveal ? (() => {
         const isCorrect = chosen === q.answer;
@@ -2807,7 +3024,7 @@ function getFilteredListeningSets(forceReshuffle = false) {
 }
 
 function formatMaskedTranscriptHtml(text, maskMode) {
-  if (maskMode === 'none') return esc(text);
+  if (maskMode === 'none') return wrapTapWordsInEscapedText(esc(text));
   if (maskMode === 'blind') {
     return `<span class="blind-blur" data-action="toggle-reveal-mask" title="點擊切換顯示/遮蔽此句">${esc(text)}</span>`;
   }
@@ -3036,7 +3253,7 @@ function renderReadingView() {
     <div class="page-title-row">
       <div>
         <h1 class="page-heading">Step 3 · 閱讀隨機不重複配速室</h1>
-        <p class="page-subheading">全題庫共 <strong>${QUESTION_INDEX.size}</strong> 題隨機不重複出題 · 點擊選項立即於原地顯示對錯與詳解。</p>
+        <p class="page-subheading">全題庫共 <strong>${QUESTION_INDEX.size}</strong> 題隨機不重複 · <strong>點擊題目或文章中任一英文單字可即時查字典</strong>。</p>
       </div>
       <div class="segmented-tabs" role="tablist">
         <button class="seg-btn ${ui.readingPart === 'part5' ? 'active' : ''}" data-action="set-reading-part" data-part="part5">Part 5 句子填空</button>
@@ -3120,7 +3337,7 @@ function renderReadingView() {
         <span class="tag ${set.level === 'gold' ? 'tag-gold' : 'tag-foundation'}">${set.level === 'gold' ? '750–860+' : '550–700'}</span>
       </div>
       ${set.header ? `<div class="doc-meta-header">${esc(set.header)}</div>` : ''}
-      <div class="doc-body">${set.passageHtml}</div>
+      <div class="doc-body">${wrapTapWordsInHtml(set.passageHtml)}</div>
     `
     : `
       <div class="doc-badge-bar">
@@ -3130,7 +3347,7 @@ function renderReadingView() {
       ${set.documents.map((doc, dIdx) => `
         ${dIdx > 0 ? '<hr class="doc-divider" />' : ''}
         <div style="font-size:0.78rem; font-weight:700; color:var(--brand-navy); margin-bottom:0.4rem;">${esc(doc.label)}</div>
-        <div class="doc-body">${doc.contentHtml}</div>
+        <div class="doc-body">${wrapTapWordsInHtml(doc.contentHtml)}</div>
       `).join('')}
     `;
 
@@ -3644,6 +3861,758 @@ function renderNotebookView() {
   `;
 }
 
+
+// ==========================================================================
+// FEATURE #2: Tap-to-Lookup Dictionary Popover Engine
+// ==========================================================================
+function closeDictPopover() {
+  ui.dictWord = '';
+  const pop = document.getElementById('dict-popover');
+  if (pop) pop.hidden = true;
+}
+
+function openDictPopover(rawWord, anchorRect) {
+  const pop = document.getElementById('dict-popover');
+  if (!pop || !rawWord) return;
+  ui.dictWord = rawWord;
+  const entry = lookupVocabBySurface(rawWord);
+
+  if (entry) {
+    const saved = isBookmarked(state.savedWords, entry.id);
+    const inSrs = Boolean(state.srs[entry.id]);
+    pop.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem;">
+        <div>
+          <div style="display:flex; align-items:baseline; gap:0.4rem; flex-wrap:wrap;">
+            <strong style="font-size:1.18rem; color:var(--text-primary);">${esc(entry.word)}</strong>
+            <span style="font-size:0.82rem; color:var(--text-muted);">${esc(entry.pos)} ${esc(entry.phonetic)}</span>
+          </div>
+          ${entry.word.toLowerCase() !== rawWord.toLowerCase() ? `<div style="font-size:0.73rem; color:var(--text-muted);">查詢字形：${esc(rawWord)}</div>` : ''}
+        </div>
+        <div style="display:flex; gap:0.3rem; align-items:center;">
+          <button type="button" class="audio-pill" data-action="speak-raw-word" data-word="${esc(entry.word)}">${svgIcon('volume', 12)} 發音</button>
+          <button type="button" class="btn btn-ghost btn-sm" style="padding:0.2rem 0.45rem;" data-action="close-dict-popover">關閉</button>
+        </div>
+      </div>
+
+      <div style="font-weight:800; color:var(--brand-navy); margin:0.45rem 0 0.35rem; font-size:0.95rem;">
+        ${esc(entry.meaning)}
+      </div>
+
+      ${entry.collocations?.length ? `
+        <div style="font-size:0.77rem; color:var(--text-secondary); margin-bottom:0.35rem;">
+          搭配：${esc(entry.collocations.slice(0, 2).join(' ／ '))}
+        </div>
+      ` : ''}
+
+      ${entry.example ? `
+        <div style="font-size:0.78rem; padding:0.45rem 0.6rem; border-radius:6px; background:var(--bg-subtle); margin-bottom:0.55rem;">
+          <div style="color:var(--text-primary);">${esc(entry.example)}</div>
+          <div style="color:var(--text-muted); margin-top:0.15rem;">${esc(entry.translation)}</div>
+        </div>
+      ` : ''}
+
+      <div style="display:flex; gap:0.45rem; flex-wrap:wrap; justify-content:flex-end;">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="dict-toggle-save" data-id="${entry.id}">
+          ${svgIcon(saved ? 'bookmark-solid' : 'bookmark', 12)} ${saved ? '已收藏' : '加入收藏'}
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="dict-queue-srs" data-id="${entry.id}">
+          ${inSrs ? '設為今日立即複習' : '＋ 排入 SRS 記憶卡'}
+        </button>
+      </div>
+    `;
+  } else {
+    const cleanWord = rawWord.replace(/^[^a-zA-Z]+|[^a-zA-Z]+$/g, '');
+    pop.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.45rem;">
+        <strong style="font-size:1.12rem;">${esc(cleanWord)}</strong>
+        <div style="display:flex; gap:0.3rem; align-items:center;">
+          <button type="button" class="audio-pill" data-action="speak-raw-word" data-word="${esc(cleanWord)}">${svgIcon('volume', 12)} 發音</button>
+          <button type="button" class="btn btn-ghost btn-sm" style="padding:0.2rem 0.45rem;" data-action="close-dict-popover">關閉</button>
+        </div>
+      </div>
+      <p style="font-size:0.8rem; color:var(--text-secondary); margin:0 0 0.5rem;">
+        此字未在預設 3,000 核心詞庫內，可直接輸入中文意思一鍵收錄至您的單字庫並排入複習：
+      </p>
+      <div style="display:flex; gap:0.4rem;">
+        <input id="dict-quick-meaning-input" type="text" class="text-input" style="height:34px; font-size:0.82rem;" placeholder="輸入中文解釋…" />
+        <button type="button" class="btn btn-primary btn-sm" data-action="dict-quick-add" data-word="${esc(cleanWord)}">存入生字庫</button>
+      </div>
+    `;
+  }
+
+  pop.hidden = false;
+  if (anchorRect && window.innerWidth > 640) {
+    const popW = 350;
+    const left = Math.max(12, Math.min(window.innerWidth - popW - 12, anchorRect.left));
+    const spaceBelow = window.innerHeight - anchorRect.bottom;
+    const top = spaceBelow > 230 ? anchorRect.bottom + 8 : Math.max(68, anchorRect.top - 210);
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+}
+
+// ==========================================================================
+// FEATURE #3: Hands-Free Commute Audio Loop Runner
+// ==========================================================================
+function advanceCommuteWord(step = 1) {
+  const { queue } = getDueVocabQueue();
+  const list = queue.length ? queue : getAllVocabList();
+  if (!list.length) return null;
+  const idx = list.findIndex((w) => w.id === ui.commuteWordId);
+  const nextIdx = idx === -1 ? 0 : (idx + step + list.length) % list.length;
+  ui.commuteWordId = list[nextIdx].id;
+  return list[nextIdx];
+}
+
+function runCommuteLoopStep() {
+  if (!ui.commutePlaying || ui.route !== 'vocab' || ui.vocabMode !== 'commute') {
+    stopCommuteAutoPlay();
+    return;
+  }
+  const cw = getVocabById(ui.commuteWordId) || advanceCommuteWord(0);
+  if (!cw) {
+    stopCommuteAutoPlay();
+    return;
+  }
+
+  ui.commuteStage = 'word';
+  renderMain();
+
+  speakText(cw.word, {
+    accent: 'random',
+    rate: Number(state.prefs.rate) || 1.0,
+    onEnd: () => {
+      if (!ui.commutePlaying) return;
+      ui.commuteStage = 'pause';
+      renderMain();
+
+      commuteTimerHandle = setTimeout(() => {
+        if (!ui.commutePlaying) return;
+        ui.commuteStage = 'meaning';
+        renderMain();
+
+        speakChineseText(cw.meaning, {
+          onEnd: () => {
+            if (!ui.commutePlaying) return;
+            const finishWordAndNext = () => {
+              if (!ui.commutePlaying) return;
+              ui.commuteCount += 1;
+              advanceCommuteWord(1);
+              commuteTimerHandle = setTimeout(runCommuteLoopStep, 480);
+            };
+
+            if (ui.commuteIncludeExample && cw.example) {
+              ui.commuteStage = 'example';
+              renderMain();
+              speakText(cw.example, {
+                accent: 'random',
+                rate: Number(state.prefs.rate) || 1.0,
+                onEnd: finishWordAndNext
+              });
+            } else {
+              finishWordAndNext();
+            }
+          }
+        });
+      }, Math.round((Number(ui.commutePauseSec) || 2) * 1000));
+    }
+  });
+}
+
+// ==========================================================================
+// FEATURE #4: 24-Unit TOEIC High-Frequency Grammar & Exam Trap Guide
+// ==========================================================================
+function buildGrammarUnitDrillQueue(unit) {
+  const filter = unit?.drillFilter || { part: 'part5', keyword: '' };
+  const kw = (filter.keyword || '').toLowerCase();
+  const candidates = [];
+  for (const q of QUESTION_INDEX.values()) {
+    if (filter.part && q.part !== filter.part) continue;
+    if (kw) {
+      const hay = `${q.category || ''} ${q.explanation || ''}`.toLowerCase();
+      if (!hay.includes(kw)) continue;
+    }
+    candidates.push(q);
+  }
+  const pool = candidates.length >= 5
+    ? candidates
+    : Array.from(QUESTION_INDEX.values()).filter((q) => q.part === (filter.part || 'part5'));
+  const unseen = shuffleArray(pool.filter((q) => !state.questionStats?.[q.id]));
+  const seen = shuffleArray(pool.filter((q) => Boolean(state.questionStats?.[q.id])));
+  return [...unseen, ...seen].slice(0, 5).map((q) => q.id);
+}
+
+function renderGrammarView() {
+  // Inline 5-Question Topic Verification Drill (Open to both Free & PRO!)
+  if (ui.grammarDrill.active && ui.grammarDrill.queue.length > 0) {
+    const qId = ui.grammarDrill.queue[ui.grammarDrill.cursor];
+    const q = QUESTION_INDEX.get(qId);
+    const hasAnswered = ui.sessionAnswers[qId] !== undefined;
+
+    return `
+      <section>
+        <div class="page-title-row">
+          <div>
+            <h1 class="page-heading">考點實戰驗收：${esc(ui.grammarDrill.title)}</h1>
+            <p class="page-subheading">從 ${QUESTION_INDEX.size} 題庫隨機抽選對應考點題目 · 點擊英文單字可即時查字典。</p>
+          </div>
+          <button class="btn btn-secondary btn-sm" data-action="exit-grammar-drill">返回 24 單元文法館</button>
+        </div>
+
+        <div class="quiz-toolbar">
+          <span class="tag tag-part">演練進度 ${ui.grammarDrill.cursor + 1} / ${ui.grammarDrill.queue.length}</span>
+          <div>
+            ${ui.grammarDrill.cursor < ui.grammarDrill.queue.length - 1 ? `
+              <button class="btn btn-primary btn-sm" data-action="next-grammar-drill">下一題 →</button>
+            ` : hasAnswered ? `
+              <button class="btn btn-primary btn-sm" data-action="exit-grammar-drill">完成演練返回文法館 →</button>
+            ` : ''}
+          </div>
+        </div>
+
+        ${q.parentSet?.audioLines ? `
+          <div class="audio-console" style="margin-bottom:0.9rem;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
+              <strong>${esc(q.parentSet.title || '聽力題')}（隨機口音：${esc(ACCENT_LABELS[getItemAccent(q.id)])}）</strong>
+              <button class="btn btn-primary btn-sm" data-action="toggle-play-retry-audio" data-qid="${q.id}">
+                ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 播放音檔`}
+              </button>
+            </div>
+            ${q.parentSet.sceneSvg ? `<div class="scene-frame">${q.parentSet.sceneSvg}</div>` : ''}
+          </div>
+        ` : ''}
+        ${q.parentSet?.passageHtml ? `<div class="passage-pane" style="margin-bottom:1rem;"><div class="doc-body">${wrapTapWordsInHtml(q.parentSet.passageHtml)}</div></div>` : ''}
+        ${q.parentSet?.documents ? `<div class="passage-pane" style="margin-bottom:1rem;">${q.parentSet.documents.map((d) => `<div class="doc-body">${wrapTapWordsInHtml(d.contentHtml)}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
+
+        ${renderQuestionCardHtml(q, { showFeedback: true, blindOptions: Boolean(q.blindOptions) })}
+      </section>
+    `;
+  }
+
+  const kw = ui.grammarSearch.trim().toLowerCase();
+  const filteredUnits = GRAMMAR_UNITS.filter((u) => {
+    if (ui.grammarCat !== 'all' && u.cat !== ui.grammarCat) return false;
+    if (!kw) return true;
+    const hay = `${u.title} ${u.formula} ${u.summary} ${u.signals.join(' ')} ${u.goodExample} ${u.trapNote}`.toLowerCase();
+    return hay.includes(kw);
+  });
+
+  return `
+    <section aria-labelledby="grammar-heading">
+      <div class="page-title-row">
+        <div>
+          <h1 id="grammar-heading" class="page-heading">多益常考文法秒殺公式 ＆ 聽讀陷阱館（共 ${GRAMMAR_UNITS.length} 單元）</h1>
+          <p class="page-subheading">濃縮 Part 5–6 核心文法公式與 Part 1–7 破題錦囊，讀完任一單元皆可立即抽 5 題實戰驗收。</p>
+        </div>
+      </div>
+
+      <div class="surface-card" style="padding:0.9rem 1.05rem; margin-bottom:1.1rem;">
+        <div style="display:flex; gap:0.6rem; align-items:center; justify-content:space-between; flex-wrap:wrap; margin-bottom:0.65rem;">
+          <input
+            id="grammar-search-input"
+            type="search"
+            class="text-input"
+            style="flex:1; min-width:240px; height:36px;"
+            placeholder="搜尋文法關鍵字（如：Should、whose、look forward to、被動、假設、Part 2）…"
+            value="${esc(ui.grammarSearch)}"
+          />
+          <span style="font-family:var(--font-mono); font-size:0.78rem; color:var(--text-muted);">顯示 ${filteredUnits.length} / ${GRAMMAR_UNITS.length} 單元</span>
+        </div>
+        <div class="preset-group" role="tablist" aria-label="文法分類篩選">
+          ${GRAMMAR_CATEGORIES.map((c) => `
+            <button type="button" class="preset-chip ${ui.grammarCat === c.id ? 'active' : ''}" data-action="set-grammar-cat" data-cat="${c.id}">
+              ${esc(c.label)}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      ${filteredUnits.length === 0 ? `
+        <div class="surface-card">找不到符合「${esc(ui.grammarSearch)}」的文法單元，請嘗試其他關鍵字或切換回「全部考點」。</div>
+      ` : `
+        <div class="grammar-grid">
+          ${filteredUnits.map((u) => `
+            <article class="surface-card grammar-card">
+              <div style="display:flex; flex-direction:column; gap:0.55rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                  <span class="tag tag-gold">${esc(u.freq)}</span>
+                  <span class="tag tag-theme">${esc(GRAMMAR_CATEGORIES.find((c) => c.id === u.cat)?.label || '')}</span>
+                </div>
+                <h2 style="margin:0; font-size:1.03rem; font-weight:800;">${esc(u.title)}</h2>
+                <div class="formula-box">${esc(u.formula)}</div>
+                <p style="margin:0; font-size:0.84rem; color:var(--text-secondary); line-height:1.55;">${esc(u.summary)}</p>
+                <div class="collocation-list">
+                  ${u.signals.map((sig) => `<span class="collocation-chip">${esc(sig)}</span>`).join('')}
+                </div>
+                <div class="example-block" style="margin:0.1rem 0;">
+                  <p class="example-en">${wrapTapWordsInEscapedText(esc(u.goodExample))}</p>
+                  <p class="example-zh">${esc(u.translation)}</p>
+                </div>
+                <div class="trap-box">${esc(u.trapNote)}</div>
+              </div>
+
+              <div style="display:flex; justify-content:flex-end; margin-top:0.25rem;">
+                <button type="button" class="btn btn-primary btn-sm" data-action="start-grammar-drill" data-unit-id="${u.id}">
+                  立即演練此考點（隨機 5 題）→
+                </button>
+              </div>
+            </article>
+          `).join('')}
+        </div>
+      `}
+    </section>
+  `;
+}
+
+// ==========================================================================
+// FEATURE #1: Timed Mini Mock (30Q) / Half-Test Mock (60Q) & ETS Certificate (PRO)
+// ==========================================================================
+function buildMockExamPaper(mode = 'mini') {
+  const pickUnseenSets = (rawSets, setCount) => {
+    const unseen = shuffleArray(rawSets.filter((s) => !isBankItemAttempted(s)));
+    const seen = shuffleArray(rawSets.filter((s) => isBankItemAttempted(s)));
+    return [...unseen, ...seen].slice(0, setCount);
+  };
+
+  const p1Count = mode === 'half' ? 3 : 2;
+  const p2Count = mode === 'half' ? 9 : 3;
+  const p3Count = mode === 'half' ? 3 : 2;
+  const p4Count = mode === 'half' ? 2 : 1;
+  const p5Count = mode === 'half' ? 16 : 9;
+  const p6Count = mode === 'half' ? 2 : 1;
+  const p7Count = mode === 'half' ? 3 : 1;
+
+  const chosenSets = [
+    ...pickUnseenSets(RAW_LISTENING_BY_PART.part1, p1Count),
+    ...pickUnseenSets(RAW_LISTENING_BY_PART.part2, p2Count),
+    ...pickUnseenSets(RAW_LISTENING_BY_PART.part3, p3Count),
+    ...pickUnseenSets(RAW_LISTENING_BY_PART.part4, p4Count)
+  ];
+
+  const questions = [];
+  for (const s of chosenSets) {
+    for (const q of s.questions) {
+      questions.push(QUESTION_INDEX.get(q.id));
+    }
+  }
+
+  const p5Unseen = shuffleArray(PART5_QUESTIONS.filter((q) => !state.questionStats?.[q.id]));
+  const p5Seen = shuffleArray(PART5_QUESTIONS.filter((q) => Boolean(state.questionStats?.[q.id])));
+  for (const q of [...p5Unseen, ...p5Seen].slice(0, p5Count)) {
+    questions.push(QUESTION_INDEX.get(q.id));
+  }
+
+  for (const s of pickUnseenSets(PART6_PASSAGES, p6Count)) {
+    for (const q of s.questions) questions.push(QUESTION_INDEX.get(q.id));
+  }
+  for (const s of pickUnseenSets(PART7_PASSAGES, p7Count)) {
+    for (const q of s.questions) questions.push(QUESTION_INDEX.get(q.id));
+  }
+
+  return questions.filter(Boolean);
+}
+
+function startMockExamSession(mode = 'mini') {
+  stopAllAudioAndRecorders();
+  stopMockTimer();
+  const totalSec = mode === 'half' ? 45 * 60 : 15 * 60;
+  const questions = buildMockExamPaper(mode);
+
+  ui.mock = {
+    stage: 'running',
+    mode,
+    questions,
+    cursor: 0,
+    answers: {},
+    flagged: {},
+    elapsed: {},
+    remainingSec: totalSec,
+    totalSec,
+    reviewFilter: 'wrong',
+    report: null
+  };
+  resetQuestionStopwatch();
+
+  mockTimerHandle = setInterval(() => {
+    if (ui.mock.stage !== 'running') {
+      stopMockTimer();
+      return;
+    }
+    ui.mock.remainingSec = Math.max(0, ui.mock.remainingSec - 1);
+    const el = document.getElementById('mock-countdown-readout');
+    if (el) {
+      el.textContent = formatSeconds(ui.mock.remainingSec);
+      el.parentElement?.classList.toggle('pace-slow', ui.mock.remainingSec <= 120);
+    }
+    if (ui.mock.remainingSec <= 0) {
+      finalizeMockExam(true);
+    }
+  }, 1000);
+
+  renderMain();
+  window.scrollTo({ top: 0 });
+}
+
+function finalizeMockExam(autoTimedOut = false) {
+  stopAllAudioAndRecorders();
+  stopMockTimer();
+  const M = ui.mock;
+  const qs = M.questions;
+  const usedSec = Math.max(1, M.totalSec - M.remainingSec);
+  const fallbackAvg = Math.max(1, Math.round(usedSec / Math.max(1, qs.length)));
+
+  let lcTotal = 0, lcCorrect = 0, rcTotal = 0, rcCorrect = 0;
+  const partStats = {};
+
+  for (const q of qs) {
+    const picked = M.answers[q.id];
+    const isCorrect = picked !== undefined && picked === q.answer;
+    const isLc = q.id.startsWith('l-');
+    if (isLc) {
+      lcTotal += 1;
+      if (isCorrect) lcCorrect += 1;
+    } else {
+      rcTotal += 1;
+      if (isCorrect) rcCorrect += 1;
+    }
+
+    if (!partStats[q.part]) partStats[q.part] = { total: 0, correct: 0 };
+    partStats[q.part].total += 1;
+    if (isCorrect) partStats[q.part].correct += 1;
+
+    if (picked !== undefined) {
+      recordQuestionAttempt(state, q.id, picked, isCorrect, M.elapsed[q.id] || fallbackAvg, {
+        isRetry: false,
+        targetSec: getTargetSecondsForQuestion(q)
+      });
+    }
+  }
+
+  const lcRatio = lcTotal > 0 ? lcCorrect / lcTotal : 0;
+  const rcRatio = rcTotal > 0 ? rcCorrect / rcTotal : 0;
+  const scaledLc = lcCorrect === 0 && Object.keys(M.answers).length === 0
+    ? 5
+    : Math.max(5, Math.min(495, Math.round((75 + lcRatio * 420) / 5) * 5));
+  const scaledRc = rcCorrect === 0 && Object.keys(M.answers).length === 0
+    ? 5
+    : Math.max(5, Math.min(495, Math.round((65 + rcRatio * 430) / 5) * 5));
+  const totalScore = scaledLc + scaledRc;
+
+  let certTier = '基礎實力證書';
+  if (totalScore >= 860) certTier = 'GOLD 金色證書等級 (860–990)';
+  else if (totalScore >= 730) certTier = 'BLUE 藍色證書等級 (730–855)';
+  else if (totalScore >= 470) certTier = 'GREEN 綠色證書等級 (470–725)';
+
+  M.report = {
+    totalScore,
+    scaledLc,
+    scaledRc,
+    lcCorrect,
+    lcTotal,
+    rcCorrect,
+    rcTotal,
+    usedSec,
+    certTier,
+    partStats,
+    completedDate: getTodayKey()
+  };
+  M.stage = 'report';
+  updateNavBadges();
+  renderMain();
+  window.scrollTo({ top: 0 });
+  showToast(autoTimedOut ? '考試時間到，已自動交卷產出成績單' : `交卷完成：模考預估總分 ${totalScore} 分`);
+  scheduleBackgroundSync();
+}
+
+function renderMockExamView() {
+  if (!isProUnlocked(state)) {
+    return `
+      <section aria-labelledby="mock-pro-heading">
+        <div class="surface-card pro-gate-card">
+          <span class="tag tag-gold">PRO 專屬全真模考中心</span>
+          <h1 id="mock-pro-heading" class="page-heading" style="margin:0;">全真計時迷你模考 ＆ 半回實戰模考</h1>
+          <p class="page-subheading" style="max-width:560px; margin:0;">
+            依真實多益 P1–P7 題型比例從 ${QUESTION_INDEX.size} 題庫隨機不重複抽題，配備考場倒數計時器、題號跳題答題卡與待檢查標記，交卷立即產出仿 ETS 官方雙項預估成績單與逐題詳解。
+          </p>
+          <div class="pro-feature-grid" style="width:100%; text-align:left; margin:0.4rem 0;">
+            <div class="pro-feature-item">
+              <strong>15 分鐘・30 題迷你模考</strong>
+              <span>聽力 14 題 ＋ 閱讀 16 題，快速檢測各題型綜合實戰手感。</span>
+            </div>
+            <div class="pro-feature-item">
+              <strong>45 分鐘・60 題半回實戰模考</strong>
+              <span>聽力 27 題 ＋ 閱讀 33 題，完整演練時間分配與長篇閱讀耐力。</span>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary" data-action="open-pro-modal" data-feature="全真計時模擬考中心">
+            ${svgIcon('lock', 14)} 輸入序號啟用 PRO 模考中心
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
+  const M = ui.mock;
+
+  // STAGE 3: Official ETS-Style Score Certificate & Post-Exam Review
+  if (M.stage === 'report' && M.report) {
+    const R = M.report;
+    const reviewQs = M.questions.filter((q) => {
+      if (M.reviewFilter === 'all') return true;
+      return M.answers[q.id] !== q.answer;
+    });
+
+    return `
+      <section aria-labelledby="ets-cert-title">
+        <div class="ets-cert-card">
+          <div class="ets-cert-header">
+            <div>
+              <div style="font-family:var(--font-mono); font-size:0.74rem; letter-spacing:0.12em; opacity:0.8;">OFFICIAL-STYLE DIAGNOSTIC SCORE REPORT</div>
+              <h1 id="ets-cert-title" style="margin:0.2rem 0 0; font-size:1.35rem; font-weight:800;">
+                TOEIC Stride 模擬測驗成績單（${M.mode === 'half' ? '60 題半回實戰卷' : '30 題迷你模考卷'}）
+              </h1>
+            </div>
+            <div style="text-align:right;">
+              <span class="tag tag-gold" style="font-size:0.8rem;">${esc(R.certTier)}</span>
+              <div style="font-size:0.76rem; opacity:0.82; margin-top:0.25rem;">測驗日期：${esc(R.completedDate)} · 總耗時 ${formatSeconds(R.usedSec)}</div>
+            </div>
+          </div>
+
+          <div class="ets-cert-scores">
+            <div class="ets-score-box">
+              <div style="font-size:0.75rem; font-weight:700; color:var(--text-muted);">LISTENING 聽力換算</div>
+              <div style="font-family:var(--font-mono); font-size:2rem; font-weight:800; color:var(--brand-navy);">${R.scaledLc}</div>
+              <div style="font-size:0.78rem; color:var(--text-secondary);">答對 ${R.lcCorrect} / ${R.lcTotal} 題（滿分 495）</div>
+            </div>
+            <div class="ets-score-box">
+              <div style="font-size:0.75rem; font-weight:700; color:var(--text-muted);">READING 閱讀換算</div>
+              <div style="font-family:var(--font-mono); font-size:2rem; font-weight:800; color:var(--brand-navy);">${R.scaledRc}</div>
+              <div style="font-size:0.78rem; color:var(--text-secondary);">答對 ${R.rcCorrect} / ${R.rcTotal} 題（滿分 495）</div>
+            </div>
+            <div class="ets-score-box is-total">
+              <div style="font-size:0.75rem; font-weight:800; color:var(--gold-text);">TOTAL SCORE 預估總分</div>
+              <div style="font-family:var(--font-mono); font-size:2.25rem; font-weight:800; color:var(--gold-text);">${R.totalScore}</div>
+              <div style="font-size:0.78rem; color:var(--text-secondary);">總答對 ${R.lcCorrect + R.rcCorrect} / ${M.questions.length} 題（滿分 990）</div>
+            </div>
+          </div>
+
+          <div style="padding:1.1rem 1.5rem;">
+            <strong style="font-size:0.86rem; display:block; margin-bottom:0.55rem;">各大題答對率剖析（Part 1 – Part 7）</strong>
+            <div class="dim-bar-list">
+              ${['part1', 'part2', 'part3', 'part4', 'part5', 'part6', 'part7'].map((pt) => {
+                const st = R.partStats[pt] || { correct: 0, total: 0 };
+                const pct = st.total > 0 ? Math.round((st.correct / st.total) * 100) : 0;
+                return `
+                  <div class="dim-bar-row">
+                    <span style="font-weight:700; color:var(--text-secondary);">${pt.toUpperCase()}</span>
+                    <div class="dim-bar-track"><div class="dim-bar-fill" style="width:${pct}%;"></div></div>
+                    <span style="font-family:var(--font-mono); font-size:0.78rem;">${st.correct}/${st.total} (${pct}%)</span>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.6rem; flex-wrap:wrap; margin-bottom:1rem;">
+          <div class="preset-group">
+            <button type="button" class="preset-chip ${M.reviewFilter === 'wrong' ? 'active' : ''}" data-action="set-mock-review-filter" data-filter="wrong">
+              只看答錯與未答 (${M.questions.filter((q) => M.answers[q.id] !== q.answer).length})
+            </button>
+            <button type="button" class="preset-chip ${M.reviewFilter === 'all' ? 'active' : ''}" data-action="set-mock-review-filter" data-filter="all">
+              檢視全部題目詳解 (${M.questions.length})
+            </button>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" data-action="back-to-mock-lobby">返回模考大廳再測一回</button>
+        </div>
+
+        <div class="question-stack">
+          ${reviewQs.length === 0 ? `
+            <div class="surface-card">恭喜全數答對！可切換至「檢視全部題目詳解」複習各題考點。</div>
+          ` : reviewQs.map((q) => {
+            const origIdx = M.questions.indexOf(q) + 1;
+            const picked = M.answers[q.id];
+            const ok = picked === q.answer;
+            return `
+              <article class="surface-card">
+                <div class="q-header">
+                  <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
+                    <span class="tag tag-part">第 ${origIdx} 題 · ${esc(q.part.toUpperCase())}</span>
+                    <span class="tag" style="background:${ok ? 'var(--success-soft)' : 'var(--danger-soft)'}; color:${ok ? 'var(--success)' : 'var(--danger)'};">
+                      ${ok ? '答對' : (picked === undefined ? '未作答' : `誤選 ${['(A)','(B)','(C)','(D)'][picked]}`)}
+                    </span>
+                  </div>
+                </div>
+                <p class="q-stem">${wrapTapWordsInEscapedText(esc(q.spokenPrompt || q.stem))}</p>
+                <p style="font-size:0.86rem; color:var(--success); font-weight:700; margin:0.3rem 0;">正確答案：${esc(q.options[q.answer])}</p>
+                <div class="explanation-panel" style="margin-top:0.55rem;">
+                  ${q.translation ? `<p><strong>中譯：</strong>${esc(q.translation)}</p>` : ''}
+                  <p><strong>解析：</strong>${esc(q.explanation)}</p>
+                </div>
+              </article>
+            `;
+          }).join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  // STAGE 2: Active Timed Mock Exam Runner + Answer Sheet
+  if (M.stage === 'running' && M.questions.length > 0) {
+    const q = M.questions[M.cursor];
+    const picked = M.answers[q.id];
+    const isFlagged = Boolean(M.flagged[q.id]);
+    const isListening = q.id.startsWith('l-');
+    const blind = q.id.startsWith('l-p1') || q.id.startsWith('l-p2');
+    const set = q.parentSet;
+    const answeredCount = Object.keys(M.answers).length;
+
+    return `
+      <section>
+        <div class="quiz-toolbar" style="margin-bottom:0.85rem;">
+          <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+            <span class="tag tag-gold">${M.mode === 'half' ? '60 題半回模考' : '30 題迷你模考'}</span>
+            <span class="pace-badge ${M.remainingSec <= 120 ? 'pace-slow' : 'pace-normal'}">
+              ${svgIcon('clock', 13)} 剩餘時間 <strong id="mock-countdown-readout">${formatSeconds(M.remainingSec)}</strong>
+            </span>
+            <span style="font-size:0.82rem; color:var(--text-secondary);">已答 ${answeredCount} / ${M.questions.length} 題</span>
+          </div>
+          <div style="display:flex; gap:0.45rem; align-items:center; flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="abort-mock-exam">放棄離開</button>
+            <button type="button" id="btn-submit-mock" class="btn btn-primary btn-sm" data-action="submit-mock-exam">
+              交卷產出成績單
+            </button>
+          </div>
+        </div>
+
+        <div class="surface-card" style="padding:0.8rem 1rem; margin-bottom:1rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.78rem; color:var(--text-secondary);">
+            <strong>題號答題卡（點擊題號可自由跳題作答）</strong>
+            <span>藍底＝已作答 · 金框＝待檢查</span>
+          </div>
+          <div class="answer-sheet-grid">
+            ${M.questions.map((item, idx) => {
+              const cls = [
+                'sheet-num-btn',
+                M.answers[item.id] !== undefined ? 'is-answered' : '',
+                M.flagged[item.id] ? 'is-flagged' : '',
+                idx === M.cursor ? 'is-current' : ''
+              ].filter(Boolean).join(' ');
+              return `<button type="button" class="${cls}" data-action="jump-mock-q" data-idx="${idx}">${idx + 1}</button>`;
+            }).join('')}
+          </div>
+        </div>
+
+        ${isListening && set?.audioLines ? `
+          <div class="audio-console" style="margin-bottom:0.9rem;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
+              <strong>聽力試題音檔（隨機口音：${esc(ACCENT_LABELS[getItemAccent(q.id)])}）</strong>
+              <button type="button" class="btn btn-primary btn-sm" data-action="toggle-play-retry-audio" data-qid="${q.id}">
+                ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 播放本題音檔`}
+              </button>
+            </div>
+            ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : ''}
+          </div>
+        ` : ''}
+
+        ${set?.passageHtml ? `<div class="passage-pane" style="margin-bottom:0.9rem;"><div class="doc-body">${wrapTapWordsInHtml(set.passageHtml)}</div></div>` : ''}
+        ${set?.documents ? `<div class="passage-pane" style="margin-bottom:0.9rem;">${set.documents.map((d) => `<div class="doc-body">${wrapTapWordsInHtml(d.contentHtml)}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
+
+        <article class="question-card">
+          <div class="q-header">
+            <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
+              <span class="tag tag-part">第 ${M.cursor + 1} / ${M.questions.length} 題 · ${esc(q.part.toUpperCase())}</span>
+              <span class="tag tag-theme">正式模考交卷後統一公布詳解</span>
+            </div>
+            <button type="button" class="preset-chip ${isFlagged ? 'active' : ''}" data-action="toggle-mock-flag" data-qid="${q.id}">
+              ${isFlagged ? '已標記待檢查' : '標記待檢查'}
+            </button>
+          </div>
+
+          <p class="q-stem">${wrapTapWordsInEscapedText(esc(q.stem))}</p>
+
+          <div class="options-list">
+            ${q.options.map((opt, idx) => {
+              const letter = ['(A)', '(B)', '(C)', '(D)'][idx] || '';
+              const label = blind ? `${letter} 聽取音檔選擇最佳答案` : opt;
+              return `
+                <button type="button" class="option-btn ${picked === idx ? 'selected' : ''}" data-action="answer-mock-q" data-qid="${q.id}" data-idx="${idx}">
+                  <span>${esc(label)}</span>
+                  ${picked === idx ? '<span>已選</span>' : ''}
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:1rem;">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="jump-mock-q" data-idx="${Math.max(0, M.cursor - 1)}" ${M.cursor === 0 ? 'disabled' : ''}>← 上一題</button>
+            ${M.cursor < M.questions.length - 1
+              ? `<button type="button" class="btn btn-primary btn-sm" data-action="jump-mock-q" data-idx="${M.cursor + 1}">下一題 →</button>`
+              : `<button type="button" class="btn btn-primary btn-sm" data-action="submit-mock-exam">完成最後一題 · 立即交卷 →</button>`}
+          </div>
+        </article>
+      </section>
+    `;
+  }
+
+  // STAGE 1: Mock Exam Lobby
+  return `
+    <section aria-labelledby="mock-lobby-heading">
+      <div class="page-title-row">
+        <div>
+          <h1 id="mock-lobby-heading" class="page-heading">PRO 全真計時模擬考中心</h1>
+          <p class="page-subheading">模擬真實多益考場時間壓力與題型配置，不重複抽取聽讀混合考卷，交卷即領取雙項換算成績單。</p>
+        </div>
+      </div>
+
+      <div class="mock-mode-grid">
+        <article class="surface-card" style="display:flex; flex-direction:column; justify-content:space-between; gap:0.9rem;">
+          <div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.4rem;">
+              <span class="tag tag-part">平日快速實測</span>
+              <span style="font-family:var(--font-mono); font-size:0.82rem; font-weight:700; color:var(--brand-navy);">限時 15 分鐘 · 30 題</span>
+            </div>
+            <h2 style="margin:0 0 0.35rem; font-size:1.15rem;">15 分鐘・迷你全真模考（Mini Mock）</h2>
+            <p style="margin:0 0 0.65rem; font-size:0.85rem; color:var(--text-secondary);">
+              濃縮聽力 14 題（P1–P4）＋ 閱讀 16 題（P5–P7），適合通勤或午休快速驗收近期綜合實力與配速穩定度。
+            </p>
+            <div class="collocation-list">
+              <span class="collocation-chip">聽力 14 題（隨機四國口音）</span>
+              <span class="collocation-chip">閱讀 16 題（單句＋長篇）</span>
+              <span class="collocation-chip">附答題卡跳題＆仿官方成績單</span>
+            </div>
+          </div>
+          <button type="button" id="btn-start-mini-mock" class="btn btn-primary" data-action="start-mock-exam" data-mode="mini">
+            開始 15 分鐘迷你模考（30 題）→
+          </button>
+        </article>
+
+        <article class="surface-card" style="display:flex; flex-direction:column; justify-content:space-between; gap:0.9rem; border-color:hsla(38, 82%, 44%, 0.45);">
+          <div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.4rem;">
+              <span class="tag tag-gold">考前耐力首選</span>
+              <span style="font-family:var(--font-mono); font-size:0.82rem; font-weight:700; color:var(--gold-text);">限時 45 分鐘 · 60 題</span>
+            </div>
+            <h2 style="margin:0 0 0.35rem; font-size:1.15rem;">45 分鐘・半回實戰模考（Half-Test）</h2>
+            <p style="margin:0 0 0.65rem; font-size:0.85rem; color:var(--text-secondary);">
+              完整涵蓋聽力 27 題 ＋ 閱讀 33 題（含多組雙階段對話、獨白與長篇閱讀），高擬真訓練考場專注力與時間分配。
+            </p>
+            <div class="collocation-list">
+              <span class="collocation-chip">聽力 27 題（完整題組）</span>
+              <span class="collocation-chip">閱讀 33 題（完整篇章）</span>
+              <span class="collocation-chip">產出 P1–P7 七大題剖析報告</span>
+            </div>
+          </div>
+          <button type="button" id="btn-start-half-mock" class="btn btn-primary" data-action="start-mock-exam" data-mode="half">
+            開始 45 分鐘半回實戰模考（60 題）→
+          </button>
+        </article>
+      </div>
+    </section>
+  `;
+}
+
 // ==========================================================================
 // Main Render & Dynamic Input Wiring
 // ==========================================================================
@@ -3656,8 +4625,10 @@ function renderMain() {
   if (ui.placementOpen || (ui.route === 'home' && needsPlacementTest(state))) root.innerHTML = renderPlacementView();
   else if (ui.route === 'home') root.innerHTML = renderHomeView();
   else if (ui.route === 'vocab') root.innerHTML = renderVocabView();
+  else if (ui.route === 'grammar') root.innerHTML = renderGrammarView();
   else if (ui.route === 'listening') root.innerHTML = renderListeningView();
   else if (ui.route === 'reading') root.innerHTML = renderReadingView();
+  else if (ui.route === 'mock') root.innerHTML = renderMockExamView();
   else if (ui.route === 'analytics') root.innerHTML = renderAnalyticsView();
   else if (ui.route === 'notebook') root.innerHTML = renderNotebookView();
 
@@ -3684,6 +4655,21 @@ function renderMain() {
       if (e.key === 'Enter') {
         e.preventDefault();
         submitAudioSpellCheck(spellInput.value);
+      }
+    });
+  }
+
+  // Wire Grammar Guide Search
+  const grammarSearchEl = document.getElementById('grammar-search-input');
+  if (grammarSearchEl) {
+    grammarSearchEl.addEventListener('input', (e) => {
+      ui.grammarSearch = e.target.value;
+      const pos = e.target.selectionStart || ui.grammarSearch.length;
+      renderMain();
+      const restored = document.getElementById('grammar-search-input');
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(pos, pos);
       }
     });
   }
@@ -3768,6 +4754,11 @@ async function handleActionClick(btn) {
       renderMain();
       return;
     }
+    if (menuId === 'commute-pause') {
+      ui.commutePauseSec = Number(val) || 2;
+      renderMain();
+      return;
+    }
 
     if (menuId === 'listening-accent') {
       state.prefs.accent = val;
@@ -3825,6 +4816,8 @@ async function handleActionClick(btn) {
   if (action === 'jump-pro-feature') {
     const target = btn.dataset.target;
     const labels = {
+      'mock-exam': '全真計時迷你／半回模擬考',
+      'vocab-commute': '通勤免動手自動連播隨身聽',
       'analytics': 'AI 七大能力雷達與成長曲線',
       'ai-drill': 'AI 弱點補強特訓',
       'vocab-speed': '單字 10 秒限時快刷',
@@ -3836,7 +4829,12 @@ async function handleActionClick(btn) {
     const m = document.getElementById('pro-modal');
     if (m) m.hidden = true;
 
-    if (target === 'analytics') {
+    if (target === 'mock-exam') {
+      navigate('mock');
+    } else if (target === 'vocab-commute') {
+      ui.vocabMode = 'commute';
+      navigate('vocab');
+    } else if (target === 'analytics') {
       ui.aiDrillActive = false;
       navigate('analytics');
     } else if (target === 'ai-drill') {
@@ -3895,13 +4893,181 @@ async function handleActionClick(btn) {
     ui.examMode = false;
     ui.aiDrillActive = false;
     ui.transcriptMask = 'none';
-    if (ui.vocabMode === 'speed' || ui.vocabMode === 'audio') ui.vocabMode = 'books';
+    stopCommuteAutoPlay();
+    stopMockTimer();
+    ui.mock.stage = 'lobby';
+    if (ui.vocabMode === 'speed' || ui.vocabMode === 'audio' || ui.vocabMode === 'commute') ui.vocabMode = 'books';
     if (ui.notebookTab === 'overpace') ui.notebookTab = 'mistakes';
     const m = document.getElementById('pro-modal');
     if (m) m.hidden = true;
     updateProHeaderBadge();
     renderMain();
     showToast('已取消此裝置 PRO 授權');
+    return;
+  }
+
+  // Tap-to-Lookup Dictionary Popover Actions
+  if (action === 'close-dict-popover') {
+    closeDictPopover();
+    return;
+  }
+  if (action === 'speak-raw-word') {
+    speakText(btn.dataset.word || '', { accent: 'random', rate: Number(state.prefs.rate) || 1.0 });
+    return;
+  }
+  if (action === 'dict-toggle-save') {
+    const nowSaved = toggleBookmark(state, 'word', btn.dataset.id);
+    showToast(nowSaved ? '已加入重點收藏單字' : '已取消收藏');
+    closeDictPopover();
+    renderMain();
+    scheduleBackgroundSync();
+    return;
+  }
+  if (action === 'dict-queue-srs') {
+    const wId = btn.dataset.id;
+    state.srs[wId] = {
+      ...(state.srs[wId] || { reps: 0, interval: 0, ease: 2.5, lastRating: 1, reviews: 0 }),
+      dueAt: Date.now() - 1000,
+      updatedAt: Date.now()
+    };
+    saveState(state);
+    closeDictPopover();
+    showToast('已排入今日 SRS 記憶卡優先複習');
+    scheduleBackgroundSync();
+    return;
+  }
+  if (action === 'dict-quick-add') {
+    const wText = btn.dataset.word || '';
+    const mInput = document.getElementById('dict-quick-meaning-input');
+    const meaning = mInput ? mInput.value.trim() : '';
+    if (!meaning) {
+      showToast('請先輸入中文解釋');
+      mInput?.focus();
+      return;
+    }
+    const created = addCustomWord(state, { word: wText, meaning, pos: 'n.', level: 'gold', theme: 'office' });
+    if (created) {
+      state.srs[created.id] = { reps: 0, interval: 0, ease: 2.5, dueAt: Date.now() - 1000, lastRating: 1, reviews: 0, updatedAt: Date.now() };
+      saveState(state);
+      closeDictPopover();
+      showToast(`已新增「${created.word}」至生字庫並排入 SRS 複習`);
+      renderMain();
+      scheduleBackgroundSync();
+    }
+    return;
+  }
+
+  // Commute Hands-Free Auto-Play Actions (PRO)
+  if (action === 'toggle-commute-play') {
+    if (!requirePro('通勤免動手自動連播隨身聽')) return;
+    if (ui.commutePlaying) {
+      stopCommuteAutoPlay();
+      stopSpeech();
+      renderMain();
+    } else {
+      ui.commutePlaying = true;
+      runCommuteLoopStep();
+    }
+    return;
+  }
+  if (action === 'toggle-commute-example') {
+    ui.commuteIncludeExample = !ui.commuteIncludeExample;
+    renderMain();
+    return;
+  }
+  if (action === 'commute-prev' || action === 'commute-next') {
+    const wasPlaying = ui.commutePlaying;
+    stopCommuteAutoPlay();
+    stopSpeech();
+    advanceCommuteWord(action === 'commute-next' ? 1 : -1);
+    if (wasPlaying) {
+      ui.commutePlaying = true;
+      runCommuteLoopStep();
+    } else {
+      renderMain();
+    }
+    return;
+  }
+
+  // Grammar Guide Actions
+  if (action === 'set-grammar-cat') {
+    ui.grammarCat = btn.dataset.cat || 'all';
+    renderMain();
+    return;
+  }
+  if (action === 'start-grammar-drill') {
+    const unit = GRAMMAR_UNITS.find((u) => u.id === btn.dataset.unitId);
+    if (!unit) return;
+    const ids = buildGrammarUnitDrillQueue(unit);
+    for (const id of ids) {
+      delete ui.sessionAnswers[id];
+      delete ui.sessionElapsed[id];
+    }
+    ui.grammarDrill = { active: true, title: unit.title, queue: ids, cursor: 0 };
+    resetQuestionStopwatch();
+    renderMain();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  if (action === 'next-grammar-drill') {
+    stopAllAudioAndRecorders();
+    ui.grammarDrill.cursor = Math.min(ui.grammarDrill.queue.length - 1, ui.grammarDrill.cursor + 1);
+    resetQuestionStopwatch();
+    renderMain();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  if (action === 'exit-grammar-drill') {
+    stopAllAudioAndRecorders();
+    ui.grammarDrill.active = false;
+    renderMain();
+    return;
+  }
+
+  // Timed Mock Exam Actions (PRO)
+  if (action === 'start-mock-exam') {
+    if (!requirePro('全真計時模擬考中心')) return;
+    startMockExamSession(btn.dataset.mode || 'mini');
+    return;
+  }
+  if (action === 'jump-mock-q') {
+    stopAllAudioAndRecorders();
+    const nextIdx = Number(btn.dataset.idx);
+    if (Number.isFinite(nextIdx) && nextIdx >= 0 && nextIdx < ui.mock.questions.length) {
+      ui.mock.cursor = nextIdx;
+      resetQuestionStopwatch();
+      renderMain();
+    }
+    return;
+  }
+  if (action === 'answer-mock-q') {
+    const qId = btn.dataset.qid;
+    ui.mock.answers[qId] = Number(btn.dataset.idx);
+    ui.mock.elapsed[qId] = (ui.mock.elapsed[qId] || 0) + getQuestionElapsedSec();
+    resetQuestionStopwatch();
+    renderMain();
+    return;
+  }
+  if (action === 'toggle-mock-flag') {
+    const qId = btn.dataset.qid;
+    ui.mock.flagged[qId] = !ui.mock.flagged[qId];
+    renderMain();
+    return;
+  }
+  if (action === 'submit-mock-exam') {
+    finalizeMockExam(false);
+    return;
+  }
+  if (action === 'abort-mock-exam' || action === 'back-to-mock-lobby') {
+    stopAllAudioAndRecorders();
+    stopMockTimer();
+    ui.mock.stage = 'lobby';
+    renderMain();
+    return;
+  }
+  if (action === 'set-mock-review-filter') {
+    ui.mock.reviewFilter = btn.dataset.filter || 'wrong';
+    renderMain();
     return;
   }
 
@@ -4394,7 +5560,12 @@ async function handleActionClick(btn) {
 
   // Vocabulary Modes & Quiz Actions
   if (action === 'set-vocab-mode') {
-    if ((btn.dataset.mode === 'speed' || btn.dataset.mode === 'audio') && !requirePro(btn.dataset.mode === 'speed' ? '單字 10 秒限時快刷' : '多口音聽音辨字測驗')) return;
+    const mName = btn.dataset.mode;
+    if ((mName === 'speed' || mName === 'audio' || mName === 'commute') &&
+        !requirePro(mName === 'commute' ? '通勤免動手自動連播隨身聽' : (mName === 'speed' ? '單字 10 秒限時快刷' : '多口音聽音辨字測驗'))) {
+      return;
+    }
+    stopCommuteAutoPlay();
     stopSpeedQuizTimer();
     stopSpeech();
     ui.vocabMode = btn.dataset.mode;
@@ -5256,7 +6427,8 @@ function init() {
     document.getElementById('checkin-modal'),
     document.getElementById('custom-word-modal'),
     document.getElementById('reset-modal'),
-    document.getElementById('pro-modal')
+    document.getElementById('pro-modal'),
+    document.getElementById('dict-popover')
   ];
   for (const containerEl of delegatedContainers) {
     containerEl?.addEventListener('click', (e) => {
@@ -5266,12 +6438,22 @@ function init() {
         return;
       }
       const btn = e.target.closest('[data-action]');
-      if (btn) handleActionClick(btn);
+      if (btn) {
+        handleActionClick(btn);
+        return;
+      }
+      const tapWordEl = e.target.closest('[data-tap-word]');
+      if (tapWordEl) {
+        openDictPopover(tapWordEl.dataset.tapWord, tapWordEl.getBoundingClientRect());
+      }
     });
   }
 
-  // Close open bespoke .cmenu popover when clicking anywhere outside it
+  // Close Tap-to-Lookup popover or bespoke .cmenu popover when clicking outside
   document.addEventListener('click', (e) => {
+    if (ui.dictWord && !e.target.closest('#dict-popover') && !e.target.closest('[data-tap-word]')) {
+      closeDictPopover();
+    }
     if (!ui.openMenuId) return;
     if (e.target.closest('[data-cmenu-root]')) return;
     const prevId = ui.openMenuId;
@@ -5298,6 +6480,7 @@ function init() {
         }
         return;
       }
+      closeDictPopover();
       for (const modalId of ['checkin-modal', 'custom-word-modal', 'sync-modal', 'reset-modal', 'pro-modal']) {
         const m = document.getElementById(modalId);
         if (m && !m.hidden) m.hidden = true;

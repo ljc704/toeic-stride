@@ -1,4 +1,4 @@
-const CACHE_NAME = 'toeic-stride-cache-v11';
+const CACHE_NAME = 'toeic-stride-cache-v12';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const ASSETS_TO_CACHE = [
   './js/data/reading.js',
   './js/data/listening.js',
   './js/data/question-bank-1500.js',
+  './js/data/grammar-guide.js',
   './js/services/storage.js',
   './js/services/sync.js',
   './js/services/speech.js',
