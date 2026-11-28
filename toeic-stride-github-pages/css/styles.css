@@ -2587,191 +2587,6 @@ textarea:focus-visible {
   }
 }
 
-/* ==========================================================================
-   Daily Check-in System (Home Check-in Card, Monthly Calendar & Stamp Card)
-   ========================================================================== */
-.checkin-header-btn.checked-today {
-  background: var(--gold-soft);
-  color: var(--gold-text);
-  border-color: var(--border-strong);
-}
-
-.checkin-home-card {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 1.05rem 1.25rem;
-  margin-bottom: 1.25rem;
-  box-shadow: var(--shadow-sm);
-}
-
-.checkin-home-card.is-checked {
-  background: var(--bg-paper-doc);
-}
-
-.checkin-streak-badge {
-  width: 46px;
-  height: 46px;
-  border-radius: 13px;
-  background: var(--gold-soft);
-  color: var(--gold-text);
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--font-mono);
-  line-height: 1.1;
-  flex-shrink: 0;
-}
-
-.checkin-streak-num {
-  font-size: 1.05rem;
-  font-weight: 800;
-}
-
-.checkin-streak-lbl {
-  font-size: 0.62rem;
-  font-weight: 700;
-}
-
-.checkin-modal-panel {
-  max-width: 580px;
-}
-
-.checkin-stamp-box {
-  background: var(--hero-bg);
-  color: #ffffff;
-  border-radius: var(--radius-md);
-  padding: 1.15rem 1.25rem;
-  margin-bottom: 1rem;
-}
-
-.mood-selector {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin: 0.55rem 0;
-}
-
-.mood-chip {
-  padding: 0.3rem 0.65rem;
-  border-radius: 999px;
-  font-size: 0.77rem;
-  font-weight: 600;
-  background: rgba(255, 255, 255, 0.12);
-  color: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  transition: all 0.14s ease;
-}
-
-.mood-chip.active {
-  background: #f5b942;
-  color: #101d36;
-  border-color: #f5b942;
-  font-weight: 700;
-}
-
-.cal-header-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 0.55rem;
-}
-
-.cal-weekdays,
-.calendar-grid {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 0.35rem;
-}
-
-.cal-weekdays span {
-  text-align: center;
-  font-size: 0.73rem;
-  font-weight: 700;
-  color: var(--text-muted);
-  padding-bottom: 0.2rem;
-}
-
-.cal-day {
-  min-height: 44px;
-  border-radius: 8px;
-  background: var(--bg-subtle);
-  border: 1px solid transparent;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  position: relative;
-  padding: 0.2rem;
-}
-
-.cal-day.empty {
-  background: transparent;
-}
-
-.cal-day.is-today {
-  border-color: var(--brand-navy);
-  color: var(--brand-navy);
-  font-weight: 800;
-}
-
-.cal-day.is-checked {
-  background: var(--success-soft);
-  color: var(--success);
-  font-weight: 800;
-}
-
-.cal-day.can-makeup {
-  cursor: pointer;
-  border: 1px dashed var(--gold-accent);
-}
-
-.cal-day.can-makeup:hover {
-  background: var(--gold-soft);
-  color: var(--gold-text);
-}
-
-.cal-stamp-mark {
-  font-size: 0.66rem;
-  line-height: 1;
-  margin-top: 0.1rem;
-}
-
-.milestone-strip {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 0.4rem;
-  margin-top: 0.9rem;
-}
-
-.milestone-badge {
-  text-align: center;
-  padding: 0.5rem 0.25rem;
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle);
-  opacity: 0.48;
-  font-size: 0.7rem;
-  font-weight: 600;
-}
-
-.milestone-badge.unlocked {
-  opacity: 1;
-  background: var(--gold-soft);
-  color: var(--gold-text);
-  border-color: var(--border-strong);
-  font-weight: 700;
-}
 
 /* ==========================================================================
    Vocabulary Bank & Wordbooks Bookshelf
@@ -3556,23 +3371,17 @@ textarea:focus-visible {
 .home-companion-col {
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
-}
-
-.home-companion-col .checkin-home-card {
-  margin-bottom: 0;
-  padding: 0.95rem 1.1rem;
 }
 
 .home-kpi-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
+  gap: 0.85rem;
   flex: 1;
 }
 
 .home-kpi-grid .metric-item {
-  padding: 0.85rem 1rem;
+  padding: 1rem 1.05rem;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -3739,18 +3548,7 @@ textarea:focus-visible {
 
 /* Strict Zero Horizontal Overflow on Mobile (360px+) & Compact Tablet (960px+) */
 @media (max-width: 640px) {
-  #brand-pro-chip,
-  #header-checkin-text {
-    display: none;
-  }
-  #btn-open-pro {
-    padding: 0 0.52rem;
-    font-size: 0.72rem;
-  }
-}
-
-@media (max-width: 390px) {
-  #header-pro-text {
+  #brand-pro-chip {
     display: none;
   }
 }
@@ -3760,11 +3558,198 @@ textarea:focus-visible {
     display: none;
   }
   .nav-tab-btn {
-    padding: 0.34rem 0.46rem;
-    font-size: 0.77rem;
+    padding: 0.34rem 0.48rem;
+    font-size: 0.78rem;
   }
   .header-actions .icon-btn {
-    padding: 0 0.46rem;
+    padding: 0 0.48rem;
     font-size: 0.74rem;
   }
 }
+
+/* ==========================================================================
+   8. Dedicated PRO Zone (PRO 專區：專屬導覽分頁・序號啟用大廳・9 大模組總控台)
+   ========================================================================== */
+.nav-tab-btn.pro-nav-tab {
+  color: var(--gold-text);
+  background: var(--gold-soft);
+  border: 1px solid hsla(38, 82%, 44%, 0.32);
+  font-weight: 800;
+}
+
+.nav-tab-btn.pro-nav-tab:hover {
+  background: hsla(38, 90%, 48%, 0.22);
+  color: var(--gold-text);
+}
+
+.nav-tab-btn.pro-nav-tab.active {
+  background: linear-gradient(135deg, #f5b942 0%, #dd9416 100%);
+  color: #101d36;
+  border-color: #dd9416;
+  box-shadow: 0 2px 8px rgba(221, 148, 22, 0.28);
+}
+
+.mob-nav-item.pro-mob-tab {
+  color: var(--gold-text);
+  font-weight: 800;
+}
+
+.mob-nav-item.pro-mob-tab.active {
+  color: #d98f12;
+}
+
+[data-theme="dark"] .mob-nav-item.pro-mob-tab.active {
+  color: #f7c35c;
+}
+
+.pro-gateway-banner {
+  background: linear-gradient(145deg, var(--gold-soft) 0%, var(--bg-subtle) 100%);
+  border: 1px solid hsla(38, 82%, 44%, 0.36);
+  border-radius: var(--radius-md);
+  padding: 0.95rem 1rem;
+}
+
+.pro-zone-hero {
+  background: var(--hero-bg);
+  color: #ffffff;
+  border-radius: var(--radius-lg);
+  padding: 1.55rem 1.65rem;
+  box-shadow: var(--shadow-md);
+  border: 1px solid rgba(245, 185, 66, 0.28);
+  position: relative;
+  overflow: hidden;
+}
+
+.pro-zone-hero-main {
+  max-width: 720px;
+}
+
+.pro-zone-title {
+  margin: 0 0 0.45rem;
+  font-size: clamp(1.32rem, 2.3vw, 1.72rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.pro-zone-sub {
+  margin: 0 0 1.1rem;
+  font-size: 0.9rem;
+  line-height: 1.58;
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.pro-serial-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: stretch;
+  max-width: 560px;
+}
+
+.pro-serial-field {
+  flex: 1 1 230px;
+  min-width: 0;
+  height: 44px;
+  background: rgba(255, 255, 255, 0.96);
+  color: #101d36;
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  font-family: var(--font-mono);
+  font-size: 0.92rem;
+  font-weight: 600;
+  padding: 0 0.9rem;
+}
+
+.pro-serial-field::placeholder {
+  color: #64748b;
+  font-family: var(--font-sans);
+  font-weight: 500;
+}
+
+.pro-serial-field:focus {
+  outline: none;
+  border-color: #f5b942;
+  box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.32);
+}
+
+.pro-serial-form .btn-gold {
+  height: 44px;
+  padding: 0 1.15rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .pro-zone-hero {
+    padding: 1.2rem 1.15rem;
+  }
+  .pro-serial-form .btn-gold {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+.pro-serial-error {
+  margin: 0.65rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(252, 165, 165, 0.45);
+  color: #fecaca;
+  font-size: 0.82rem;
+  font-weight: 600;
+  max-width: 560px;
+}
+
+.pro-hub-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+}
+
+@media (min-width: 680px) {
+  .pro-hub-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1040px) {
+  .pro-hub-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.pro-hub-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1.15rem 1.2rem;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.pro-hub-card:not(.is-preview):hover {
+  border-color: hsla(38, 82%, 44%, 0.55);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.pro-hub-card.is-preview {
+  opacity: 0.94;
+  border-style: dashed;
+}
+
+.pro-subview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.62rem 0.95rem;
+  margin-bottom: 1.05rem;
+  background: var(--bg-surface);
+  border: 1px solid hsla(38, 82%, 44%, 0.35);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.04));
+}
+

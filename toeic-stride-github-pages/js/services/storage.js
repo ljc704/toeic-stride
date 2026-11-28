@@ -78,8 +78,6 @@ export function createDefaultState() {
     notes: {},
     // 'YYYY-MM-DD' -> { wordsReviewed, questionsAnswered, listeningAnswered, readingAnswered, mistakesResolved }
     dailyLog: {},
-    // 'YYYY-MM-DD' -> { checkedIn, mood, note, wordsSnap, questionsSnap, scoreSnap, isMakeup, updatedAt }
-    checkIns: {},
     // 'YYYY-MM-DD' -> { score, lc, rc, updatedAt }
     scoreHistory: {},
     // Initial placement diagnostic status
@@ -174,7 +172,7 @@ export function loadState() {
       dailyTargets: sanitizeTargets(parsed.prefs?.dailyTargets)
     };
     delete mergedPrefs.examDate;
-    return {
+    const loaded = {
       ...base,
       ...parsed,
       prefs: mergedPrefs,
@@ -186,10 +184,11 @@ export function loadState() {
       savedQuestions: parsed.savedQuestions || {},
       notes: parsed.notes || {},
       dailyLog: parsed.dailyLog || {},
-      checkIns: parsed.checkIns || {},
       scoreHistory: parsed.scoreHistory || {},
       placement: { ...base.placement, ...(parsed.placement || {}) }
     };
+    delete loaded.checkIns;
+    return loaded;
   } catch (err) {
     console.warn('Failed to parse local state, using defaults:', err);
     return createDefaultState();
@@ -524,9 +523,9 @@ export function deleteCustomWord(state, wordId) {
 }
 
 /**
- * Daily Check-in & Streak System (with Make-up Check-in Cards & Milestones)
+ * Active Study Streak System (calculated purely from daily study log)
  */
-export function calculateStreak(dailyLog = {}, checkIns = {}) {
+export function calculateStreak(dailyLog = {}) {
   let streak = 0;
   const cursor = new Date();
   for (let i = 0; i < 365; i++) {
@@ -535,8 +534,7 @@ export function calculateStreak(dailyLog = {}, checkIns = {}) {
     const d = String(cursor.getDate()).padStart(2, '0');
     const key = `${y}-${m}-${d}`;
     const entry = dailyLog?.[key];
-    const checked = checkIns?.[key]?.checkedIn;
-    const active = Boolean(checked || (entry && (entry.wordsReviewed > 0 || entry.questionsAnswered > 0)));
+    const active = Boolean(entry && (entry.wordsReviewed > 0 || entry.questionsAnswered > 0 || entry.mistakesResolved > 0));
     if (active) {
       streak += 1;
     } else if (i > 0) {
@@ -545,77 +543,6 @@ export function calculateStreak(dailyLog = {}, checkIns = {}) {
     cursor.setDate(cursor.getDate() - 1);
   }
   return streak;
-}
-
-export function getCheckInSummary(state) {
-  const checkIns = state.checkIns || {};
-  const todayKey = getTodayKey();
-  const checkedInToday = Boolean(checkIns[todayKey]?.checkedIn);
-
-  // Consecutive check-in stamp streak
-  let checkInStreak = 0;
-  const cursor = new Date();
-  for (let i = 0; i < 365; i++) {
-    const y = cursor.getFullYear();
-    const m = String(cursor.getMonth() + 1).padStart(2, '0');
-    const d = String(cursor.getDate()).padStart(2, '0');
-    const key = `${y}-${m}-${d}`;
-    if (checkIns[key]?.checkedIn) {
-      checkInStreak += 1;
-    } else if (i > 0) {
-      break;
-    }
-    cursor.setDate(cursor.getDate() - 1);
-  }
-
-  const allEntries = Object.entries(checkIns).filter(([, v]) => v && v.checkedIn);
-  const totalCheckIns = allEntries.length;
-  const realCheckIns = allEntries.filter(([, v]) => !v.isMakeup).length;
-  const usedMakeups = allEntries.filter(([, v]) => v.isMakeup).length;
-  // Starter 1 make-up card + 1 earned per 7 real check-ins
-  const earnedMakeups = 1 + Math.floor(realCheckIns / 7);
-  const makeupCardsLeft = Math.max(0, earnedMakeups - usedMakeups);
-
-  const milestones = [
-    { days: 3, title: '3 天熱身起步', icon: '3D', unlocked: checkInStreak >= 3 || totalCheckIns >= 3 },
-    { days: 7, title: '7 天滿週學霸', icon: '7D', unlocked: checkInStreak >= 7 || totalCheckIns >= 7 },
-    { days: 14, title: '14 天雙週鐵人', icon: '14D', unlocked: checkInStreak >= 14 || totalCheckIns >= 14 },
-    { days: 21, title: '21 天習慣內化', icon: '21D', unlocked: checkInStreak >= 21 || totalCheckIns >= 21 },
-    { days: 30, title: '30 天金證傳奇', icon: '30D', unlocked: checkInStreak >= 30 || totalCheckIns >= 30 }
-  ];
-
-  return {
-    todayKey,
-    checkedInToday,
-    todayRecord: checkIns[todayKey] || null,
-    checkInStreak,
-    totalCheckIns,
-    makeupCardsLeft,
-    milestones
-  };
-}
-
-export function performDailyCheckIn(
-  state,
-  { dateKey = getTodayKey(), mood = '專注高效', note = '', isMakeup = false } = {}
-) {
-  if (!state.checkIns) state.checkIns = {};
-  const logEntry = normalizeDailyEntry(state.dailyLog?.[dateKey]);
-  const est = estimateToeicScore(state);
-
-  state.checkIns[dateKey] = {
-    checkedIn: true,
-    mood: String(mood || '專注高效'),
-    note: String(note || '').trim(),
-    wordsSnap: logEntry.wordsReviewed,
-    questionsSnap: logEntry.questionsAnswered,
-    scoreSnap: est.score || null,
-    isMakeup: Boolean(isMakeup),
-    updatedAt: Date.now()
-  };
-
-  saveState(state);
-  return state.checkIns[dateKey];
 }
 
 export function estimateToeicScore(state) {
@@ -712,7 +639,6 @@ export function mergeStates(local, remote) {
     savedQuestions: {},
     notes: {},
     dailyLog: {},
-    checkIns: {},
     scoreHistory: {},
     placement: base.placement
   };
@@ -726,7 +652,7 @@ export function mergeStates(local, remote) {
   }
 
   // Merge keyed objects with .updatedAt
-  for (const field of ['srs', 'customWords', 'questionStats', 'mistakes', 'notes', 'checkIns', 'scoreHistory']) {
+  for (const field of ['srs', 'customWords', 'questionStats', 'mistakes', 'notes', 'scoreHistory']) {
     const a = local[field] || {};
     const b = remote[field] || {};
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
@@ -792,7 +718,6 @@ export function clearUserData(
     todayProgress = false,
     vocabSrs = false,
     questionsAndMistakes = false,
-    checkIns = false,
     customAndSaved = false,
     resetAllPrefs = false
   } = {}
@@ -801,7 +726,6 @@ export function clearUserData(
     todayProgress &&
     vocabSrs &&
     questionsAndMistakes &&
-    checkIns &&
     customAndSaved &&
     resetAllPrefs;
 
@@ -814,6 +738,7 @@ export function clearUserData(
   }
 
   const next = { ...state };
+  delete next.checkIns;
   const todayKey = getTodayKey();
 
   if (todayProgress) {
@@ -835,10 +760,6 @@ export function clearUserData(
     next.scoreHistory = {};
     next.dailyLog = {};
     next.placement = createDefaultState().placement;
-  }
-
-  if (checkIns) {
-    next.checkIns = {};
   }
 
   if (customAndSaved) {
