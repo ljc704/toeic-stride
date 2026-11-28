@@ -1,4 +1,4 @@
-const CACHE_NAME = 'toeic-stride-cache-v6';
+const CACHE_NAME = 'toeic-stride-cache-v7';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

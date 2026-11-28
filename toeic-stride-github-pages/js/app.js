@@ -42,7 +42,6 @@ import {
 } from './services/speech.js';
 import {
   getTargetSecondsForQuestion,
-  computeExamCountdown,
   computeFullDiagnostics,
   renderScoreGaugeSvg,
   renderRadarSvg,
@@ -77,6 +76,7 @@ const nowInit = new Date();
 
 const ui = {
   route: 'home',                // 'home' | 'vocab' | 'listening' | 'reading' | 'analytics' | 'notebook'
+  openMenuId: null,             // active bespoke dropdown menu id
 
   // Vocab Bank & Training UI ('books' | 'glossary' | 'srs' | 'speed' | 'audio')
   vocabMode: 'books',
@@ -84,6 +84,12 @@ const ui = {
   vocabFilter: 'all',           // 'all' | 'unseen' | 'learning' | 'mastered' | 'saved'
   vocabPosFilter: 'all',        // 'all' | 'n.' | 'v.' | 'adj.' | 'adv.'
   customWordTab: 'single',      // 'single' | 'batch'
+  cwWord: '',
+  cwPos: 'v.',
+  cwTheme: 'office',
+  cwMeaning: '',
+  cwCol: '',
+  cwExample: '',
   currentCardId: null,
   cardFlipped: false,
   vocabQuiz: null,
@@ -95,7 +101,7 @@ const ui = {
   // Daily Check-in Modal UI
   checkInCalYear: nowInit.getFullYear(),
   checkInCalMonth: nowInit.getMonth(), // 0-indexed
-  checkInMood: '🔥 狀態絕佳',
+  checkInMood: '專注高效',
   checkInNote: '',
 
   // Reading UI
@@ -137,7 +143,7 @@ const ui = {
   questionStartTs: Date.now()
 };
 
-// Utility: Escape HTML
+// Utility: Escape HTML & Strip Any Legacy Saved Emojis
 function esc(str = '') {
   return String(str)
     .replace(/&/g, '&amp;')
@@ -146,12 +152,111 @@ function esc(str = '') {
     .replace(/"/g, '&quot;');
 }
 
+function stripEmoji(str = '') {
+  return String(str)
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
+    .trim();
+}
+
+// Bespoke Stroke SVG Icon System (Zero Emojis)
+function svgIcon(name, size = 14) {
+  const attrs = `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;"`;
+  switch (name) {
+    case 'check':
+      return `<svg ${attrs}><polyline points="20 6 9 17 4 12"/></svg>`;
+    case 'calendar-check':
+      return `<svg ${attrs}><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 16 2 2 4-4"/></svg>`;
+    case 'volume':
+      return `<svg ${attrs}><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+    case 'play':
+      return `<svg ${attrs}><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>`;
+    case 'stop':
+      return `<svg ${attrs}><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" stroke="none"/></svg>`;
+    case 'repeat':
+      return `<svg ${attrs}><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`;
+    case 'mic':
+      return `<svg ${attrs}><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>`;
+    case 'bookmark':
+      return `<svg ${attrs}><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`;
+    case 'bookmark-solid':
+      return `<svg ${attrs}><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" fill="currentColor"/></svg>`;
+    case 'bolt':
+      return `<svg ${attrs}><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
+    case 'clock':
+      return `<svg ${attrs}><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`;
+    case 'plus':
+      return `<svg ${attrs}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+    default:
+      return '';
+  }
+}
+
+// Bespoke Custom Popover Dropdown Menu Renderer (Replaces all native <select>)
+function renderCustomMenu({ menuId, kicker = '', currentValue, options = [], variant = 'default', block = false, ariaLabel = '' }) {
+  const isOpen = ui.openMenuId === menuId;
+  const activeOpt = options.find((o) => String(o.value) === String(currentValue)) || options[0] || { label: '', value: '' };
+  const cls = [
+    'cmenu',
+    variant === 'hero' ? 'cmenu--hero' : '',
+    block ? 'cmenu--block' : '',
+    isOpen ? 'is-open' : ''
+  ].filter(Boolean).join(' ');
+
+  return `
+    <div class="${cls}" data-cmenu-root="${esc(menuId)}">
+      <button
+        type="button"
+        class="cmenu-trigger"
+        data-action="toggle-cmenu"
+        data-menu-id="${esc(menuId)}"
+        aria-haspopup="listbox"
+        aria-expanded="${isOpen ? 'true' : 'false'}"
+        ${ariaLabel ? `aria-label="${esc(ariaLabel)}"` : ''}
+      >
+        <span class="cmenu-label-group">
+          ${kicker ? `<span class="cmenu-kicker">${esc(kicker)}</span>` : ''}
+          <span class="cmenu-value">${esc(activeOpt.triggerLabel || activeOpt.label)}</span>
+        </span>
+        <svg class="cmenu-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="6 9 12 15 18 9"/>
+        </svg>
+      </button>
+      ${isOpen ? `
+        <div class="cmenu-popover" role="listbox">
+          ${options.map((opt) => {
+            const selected = String(opt.value) === String(currentValue);
+            return `
+              <button
+                type="button"
+                role="option"
+                aria-selected="${selected ? 'true' : 'false'}"
+                class="cmenu-option ${selected ? 'is-selected' : ''}"
+                data-action="select-cmenu"
+                data-menu-id="${esc(menuId)}"
+                data-value="${esc(opt.value)}"
+              >
+                <span class="cmenu-opt-main">
+                  <svg class="cmenu-opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12"/>
+                  </svg>
+                  <span>${esc(opt.label)}</span>
+                </span>
+                ${opt.badge ? `<span class="cmenu-opt-badge">${esc(opt.badge)}</span>` : ''}
+              </button>
+            `;
+          }).join('')}
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
 function showToast(message) {
   const container = document.getElementById('toast-container');
   if (!container) return;
   const el = document.createElement('div');
   el.className = 'toast';
-  el.textContent = message;
+  el.textContent = stripEmoji(message);
   container.appendChild(el);
   setTimeout(() => {
     el.remove();
@@ -181,7 +286,7 @@ function updateCheckInHeaderBadge() {
   if (!btn) return;
   const summary = getCheckInSummary(state);
   btn.classList.toggle('checked-today', summary.checkedInToday);
-  if (iconEl) iconEl.textContent = summary.checkedInToday ? '✓' : '🔥';
+  if (iconEl) iconEl.innerHTML = svgIcon(summary.checkedInToday ? 'check' : 'calendar-check', 15);
   if (textEl) {
     textEl.textContent = summary.checkedInToday
       ? `已打卡 · ${summary.checkInStreak}天`
@@ -484,7 +589,7 @@ function computeDailyRoutine() {
       pct: vocabPct,
       progressText: vocabSkipped ? '已設為 0（今日略過）' : `${today.wordsReviewed} / ${targets.vocab} 個單字`,
       pillText: vocabSkipped ? '略過' : `${today.wordsReviewed}/${targets.vocab}`,
-      desc: `支援 SRS 記憶卡、⚡10秒四選一快刷與🎧聽音辨字（待複習 ${dueCount} · 新字 ${unseenCount}）。`,
+      desc: `支援 10 大主題單字書、SRS 記憶卡、10 秒四選一快刷與聽音辨字（待複習 ${dueCount} · 新字 ${unseenCount}）。`,
       ctaLabel: vocabDone ? '繼續特訓單字' : (today.wordsReviewed > 0 ? '繼續單字暖身' : '開始第 1 步')
     },
     {
@@ -501,7 +606,7 @@ function computeDailyRoutine() {
       pct: listeningPct,
       progressText: listeningSkipped ? '已設為 0（今日略過）' : `${today.listeningAnswered} / ${targets.listening} 題聽力`,
       pillText: listeningSkipped ? '略過' : `${today.listeningAnswered}/${targets.listening}`,
-      desc: '美／英／澳口音盲聽實戰，內建 abceed 級「單句無限循環、關鍵字遮罩與口說跟讀評測」。',
+      desc: '美／英／澳口音盲聽實戰，內建單句無限循環、關鍵字遮罩與口說跟讀評測。',
       ctaLabel: listeningDone ? '加練聽力精聽' : (today.listeningAnswered > 0 ? '繼續聽力訓練' : '開始第 2 步')
     },
     {
@@ -518,7 +623,7 @@ function computeDailyRoutine() {
       pct: readingPct,
       progressText: readingSkipped ? '已設為 0（今日略過）' : `${today.readingAnswered} / ${targets.reading} 題閱讀`,
       pillText: readingSkipped ? '略過' : `${today.readingAnswered}/${targets.reading}`,
-      desc: '逐題自動比對金色證書標準秒數，即時標出「⚡秒殺達標」與「🐢超時拖慢題」（Part 5–7）。',
+      desc: '逐題自動比對金色證書標準秒數，即時標示秒殺達標與超時拖慢題（Part 5–7）。',
       ctaLabel: readingDone ? '加練閱讀配速' : (today.readingAnswered > 0 ? '繼續閱讀刷題' : '開始第 3 步')
     },
     {
@@ -536,8 +641,8 @@ function computeDailyRoutine() {
       progressText: mistakesProgressText,
       pillText: mistakesPillText,
       desc: unresolvedCount > 0
-        ? `今日收尾複盤！目前錯題本有 ${unresolvedCount} 題待消滅，重練答對即標記為學會。`
-        : '今日收尾複盤！若前面聽力與閱讀有答錯題目，會在最後一步集中重練清零。',
+        ? `今日收尾複盤：目前錯題本有 ${unresolvedCount} 題待消滅，重練答對即標記為學會。`
+        : '今日收尾複盤：若前面聽力與閱讀有答錯題目，會在最後一步集中重練清零。',
       ctaLabel: unresolvedCount > 0 ? '啟動錯題重練' : '查看錯題與超時題'
     }
   ];
@@ -609,14 +714,14 @@ function notifyRoutineTransition(beforeRoutine, afterRoutine, stepKey) {
   if (!beforeStep || !afterStep) return;
 
   if (!beforeRoutine.allDone && afterRoutine.allDone) {
-    showToast('🏆 太強了！今日四個多益學習步驟已全數達標！快去蓋章完成今日打卡吧！');
+    showToast('今日四個多益學習步驟已全數達標，可前往完成今日打卡。');
     return;
   }
 
   if (!beforeStep.done && afterStep.done && !afterStep.skipped) {
     const next = afterRoutine.currentStep;
     if (next) {
-      showToast(`🎉 第 ${afterStep.num} 步「${afterStep.title}」達標！下一步：${next.title}`);
+      showToast(`第 ${afterStep.num} 步「${afterStep.title}」達標，下一步：${next.title}`);
     }
   }
 }
@@ -631,10 +736,10 @@ function renderRoutineStrip(viewingKey) {
     if (routine.allDone) {
       handoffHtml = `
         <div class="routine-handoff-bar" id="routine-handoff-banner">
-          <span>🏆 今日四步驟已全數通關！${checkSummary.checkedInToday ? '今日已完成打卡蓋章！' : '立即蓋章完成今日學習打卡吧！'}</span>
+          <span>今日四步驟已全數通關 · ${checkSummary.checkedInToday ? '今日已完成打卡蓋章' : '立即蓋章完成今日學習打卡'}</span>
           <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
             ${!checkSummary.checkedInToday ? `
-              <button class="btn btn-primary btn-sm" data-action="open-checkin-modal">🔥 立即完成今日打卡</button>
+              <button class="btn btn-primary btn-sm" data-action="open-checkin-modal">完成今日打卡</button>
             ` : `
               <button class="btn btn-primary btn-sm" data-action="go-route" data-route="home">返回今日計畫 →</button>
             `}
@@ -644,7 +749,7 @@ function renderRoutineStrip(viewingKey) {
     } else if (routine.currentStep) {
       handoffHtml = `
         <div class="routine-handoff-bar" id="routine-handoff-banner">
-          <span>✓ 第 ${thisStep.num} 步「${esc(thisStep.title)}」已達標（${esc(thisStep.progressText)}）！</span>
+          <span>第 ${thisStep.num} 步「${esc(thisStep.title)}」已達標（${esc(thisStep.progressText)}）</span>
           <button id="btn-next-routine-step" class="btn btn-primary btn-sm" data-action="go-routine-step" data-step="${routine.currentStep.key}">
             下一步：第 ${routine.currentStep.num} 步・${esc(routine.currentStep.title)} →
           </button>
@@ -665,7 +770,7 @@ function renderRoutineStrip(viewingKey) {
               data-step="${s.key}"
               title="切換至第 ${s.num} 步：${esc(s.title)}"
             >
-              <span class="strip-step-num">${s.done ? '✓' : `${s.num}.`}</span>
+              <span class="strip-step-num">${s.done ? svgIcon('check', 12) : `${s.num}.`}</span>
               <span>${esc(s.shortTitle)}</span>
               <span class="strip-step-num">(${esc(s.pillText)})</span>
             </button>
@@ -688,7 +793,7 @@ function openCheckInModal() {
   if (!modal) return;
   const summary = getCheckInSummary(state);
   if (summary.todayRecord) {
-    ui.checkInMood = summary.todayRecord.mood || '🔥 狀態絕佳';
+    ui.checkInMood = stripEmoji(summary.todayRecord.mood) || '專注高效';
     ui.checkInNote = summary.todayRecord.note || '';
   }
   renderCheckInModalContent();
@@ -703,7 +808,7 @@ function renderCheckInModalContent() {
   const todayProg = getTodayProgress(state);
   const est = estimateToeicScore(state);
   const todayKey = getTodayKey();
-  const moods = ['🔥 狀態絕佳', '💪 穩紮穩打', '🚇 通勤零碎學', '🌙 睡前衝刺'];
+  const moods = ['專注高效', '穩紮穩打', '通勤零碎學', '睡前衝刺'];
 
   // Build Calendar Grid for ui.checkInCalYear / ui.checkInCalMonth
   const year = ui.checkInCalYear;
@@ -744,12 +849,12 @@ function renderCheckInModalContent() {
       `);
     } else {
       const tip = isChecked
-        ? `${key} 已打卡 · ${rec.mood || ''}${rec.note ? `「${rec.note}」` : ''}`
+        ? `${key} 已打卡 · ${stripEmoji(rec.mood || '')}${rec.note ? `「${rec.note}」` : ''}`
         : key;
       calCells.push(`
         <div class="cal-day ${isChecked ? 'is-checked' : ''} ${isToday ? 'is-today' : ''}" title="${esc(tip)}">
           <span>${d}</span>
-          <span class="cal-stamp-mark">${isChecked ? (rec.isMakeup ? '🃏' : '✓') : (isToday ? '今日' : '')}</span>
+          <span class="cal-stamp-mark">${isChecked ? (rec.isMakeup ? '補簽' : '已簽') : (isToday ? '今日' : '')}</span>
         </div>
       `);
     }
@@ -758,25 +863,25 @@ function renderCheckInModalContent() {
   container.innerHTML = `
     <div class="modal-header">
       <div>
-        <h2 id="checkin-modal-title" class="modal-title">🔥 每日學習打卡與連勝月曆</h2>
+        <h2 id="checkin-modal-title" class="modal-title">每日學習打卡與連勝月曆</h2>
         <p style="margin:0.15rem 0 0; font-size:0.8rem; color:var(--text-secondary);">
           目前已連續打卡 <strong>${summary.checkInStreak}</strong> 天 · 累積總打卡 <strong>${summary.totalCheckIns}</strong> 天 · 可用補簽卡 <strong>${summary.makeupCardsLeft}</strong> 張
         </p>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" data-action="close-checkin-modal">✕ 關閉</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="close-checkin-modal">關閉</button>
     </div>
 
     <div class="checkin-stamp-box">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
-        <span style="font-size:0.78rem; font-weight:700; color:#fcd34d;">📅 ${todayKey} · 今日學習戰報卡</span>
+        <span style="font-size:0.78rem; font-weight:700; color:#fcd34d;">${todayKey} · 今日學習戰報卡</span>
         <span style="font-family:var(--font-mono); font-size:0.78rem; color:rgba(255,255,255,0.8);">
           單字 ${todayProg.wordsReviewed} · 刷題 ${todayProg.questionsAnswered} · 預估 ${est.score ? `${est.score}分` : '待測'}
         </span>
       </div>
 
-      <div class="mood-selector" role="group" aria-label="選擇今日打卡心情">
+      <div class="mood-selector" role="group" aria-label="選擇今日打卡狀態">
         ${moods.map((m) => `
-          <button type="button" class="mood-chip ${ui.checkInMood === m ? 'active' : ''}" data-action="set-checkin-mood" data-mood="${esc(m)}">${esc(m)}</button>
+          <button type="button" class="mood-chip ${stripEmoji(ui.checkInMood) === m ? 'active' : ''}" data-action="set-checkin-mood" data-mood="${esc(m)}">${esc(m)}</button>
         `).join('')}
       </div>
 
@@ -786,17 +891,17 @@ function renderCheckInModalContent() {
           type="text"
           class="text-input"
           style="flex:1; min-width:180px; background:rgba(255,255,255,0.95); color:#0f172a;"
-          placeholder="寫下一句今日打卡心得或目標宣言（選填）…"
+          placeholder="寫下一句今日打卡心得或目標筆記（選填）…"
           value="${esc(ui.checkInNote)}"
         />
       </div>
 
       <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.75rem;">
         <button id="btn-confirm-checkin" type="button" class="btn btn-gold" data-action="submit-daily-checkin" style="flex:1;">
-          ${summary.checkedInToday ? '✓ 更新今日打卡心情與小記' : '✨ 蓋章完成今日學習打卡！'}
+          ${summary.checkedInToday ? '更新今日打卡狀態與小記' : '蓋章完成今日學習打卡'}
         </button>
         <button type="button" class="btn btn-hero-ghost btn-sm" data-action="copy-checkin-share">
-          📋 複製打卡戰報
+          複製打卡戰報
         </button>
       </div>
     </div>
@@ -815,7 +920,7 @@ function renderCheckInModalContent() {
         ${calCells.join('')}
       </div>
       <p style="margin:0.45rem 0 0; font-size:0.75rem; color:var(--text-muted);">
-        💡 提示：每累積打卡滿 7 天自動贈送 1 張「🃏 補簽卡」；過去 7 天內若漏打卡，可直接點擊虛線框日期補簽救回連勝！
+        說明：每累積打卡滿 7 天自動贈送 1 張補簽卡；過去 7 天內若漏打卡，可直接點擊虛線框日期補簽救回連勝。
       </p>
     </div>
 
@@ -823,7 +928,7 @@ function renderCheckInModalContent() {
     <div class="milestone-strip" aria-label="打卡里程碑徽章">
       ${summary.milestones.map((ms) => `
         <div class="milestone-badge ${ms.unlocked ? 'unlocked' : ''}">
-          <div style="font-size:1.15rem;">${ms.icon}</div>
+          <div style="font-family:var(--font-mono); font-size:0.86rem; font-weight:800; margin-bottom:0.15rem;">${esc(stripEmoji(ms.icon) || `${ms.days}D`)}</div>
           <div>${esc(ms.title)}</div>
         </div>
       `).join('')}
@@ -831,9 +936,25 @@ function renderCheckInModalContent() {
   `;
 }
 
+function syncCustomWordDraft() {
+  const wEl = document.getElementById('cw-word');
+  const mEl = document.getElementById('cw-meaning');
+  const cEl = document.getElementById('cw-col');
+  const eEl = document.getElementById('cw-example');
+  if (wEl) ui.cwWord = wEl.value;
+  if (mEl) ui.cwMeaning = mEl.value;
+  if (cEl) ui.cwCol = cEl.value;
+  if (eEl) ui.cwExample = eEl.value;
+}
+
 function openCustomWordModal() {
   const modal = document.getElementById('custom-word-modal');
   if (!modal) return;
+  ui.cwWord = '';
+  ui.cwMeaning = '';
+  ui.cwCol = '';
+  ui.cwExample = '';
+  ui.openMenuId = null;
   renderCustomWordModalContent();
   modal.hidden = false;
 }
@@ -842,13 +963,41 @@ function renderCustomWordModalContent() {
   const container = document.getElementById('custom-word-modal-content');
   if (!container) return;
 
+  const posMenuHtml = renderCustomMenu({
+    menuId: 'cw-pos',
+    kicker: '詞性',
+    currentValue: ui.cwPos,
+    block: true,
+    ariaLabel: '選擇單字詞性',
+    options: [
+      { value: 'v.', label: '動詞', badge: 'v.' },
+      { value: 'n.', label: '名詞', badge: 'n.' },
+      { value: 'adj.', label: '形容詞', badge: 'adj.' },
+      { value: 'adv.', label: '副詞', badge: 'adv.' },
+      { value: 'phr.', label: '片語', badge: 'phr.' }
+    ]
+  });
+
+  const themeMenuHtml = renderCustomMenu({
+    menuId: 'cw-theme',
+    kicker: '單字冊',
+    currentValue: ui.cwTheme,
+    block: true,
+    ariaLabel: '選擇歸入主題單字冊',
+    options: Object.values(THEMES).map((t) => ({
+      value: t.id,
+      label: t.short,
+      badge: t.id.toUpperCase().slice(0, 3)
+    }))
+  });
+
   container.innerHTML = `
     <div class="modal-header">
       <div>
-        <h2 id="custom-word-modal-title" class="modal-title">＋ 新增生字至專屬單字庫</h2>
+        <h2 id="custom-word-modal-title" class="modal-title">新增生字至專屬單字庫</h2>
         <p style="margin:0.15rem 0 0; font-size:0.8rem; color:var(--text-secondary);">新增後自動納入 SRS 記憶卡、10 秒限時快刷與聽音辨字排程</p>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" data-action="close-custom-word-modal">✕ 關閉</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="close-custom-word-modal">關閉</button>
     </div>
 
     <div class="segmented-tabs" style="width:100%; display:grid; grid-template-columns:1fr 1fr; margin-bottom:1rem;">
@@ -859,39 +1008,31 @@ function renderCustomWordModalContent() {
     ${ui.customWordTab === 'single' ? `
       <div class="form-field">
         <label for="cw-word">英文單字 / 片語 *</label>
-        <input id="cw-word" type="text" class="text-input" placeholder="例如：reconcile" />
+        <input id="cw-word" type="text" class="text-input" placeholder="例如：reconcile" value="${esc(ui.cwWord)}" />
       </div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.6rem;">
         <div class="form-field">
-          <label for="cw-pos">詞性</label>
-          <select id="cw-pos" class="select-control" style="width:100%; height:40px;">
-            <option value="v.">v. 動詞</option>
-            <option value="n.">n. 名詞</option>
-            <option value="adj.">adj. 形容詞</option>
-            <option value="adv.">adv. 副詞</option>
-            <option value="phr.">phr. 片語</option>
-          </select>
+          <label>詞性分類</label>
+          ${posMenuHtml}
         </div>
         <div class="form-field">
-          <label for="cw-theme">歸入主題單字冊</label>
-          <select id="cw-theme" class="select-control" style="width:100%; height:40px;">
-            ${Object.values(THEMES).map((t) => `<option value="${t.id}">${esc(t.short)}</option>`).join('')}
-          </select>
+          <label>歸入主題單字冊</label>
+          ${themeMenuHtml}
         </div>
       </div>
       <div class="form-field">
         <label for="cw-meaning">中文解釋 *</label>
-        <input id="cw-meaning" type="text" class="text-input" placeholder="例如：核對（帳目使一致）；調解" />
+        <input id="cw-meaning" type="text" class="text-input" placeholder="例如：核對（帳目使一致）；調解" value="${esc(ui.cwMeaning)}" />
       </div>
       <div class="form-field">
         <label for="cw-col">常考搭配詞（選填，以斜線分隔）</label>
-        <input id="cw-col" type="text" class="text-input" placeholder="例如：reconcile bank statements / reconcile differences" />
+        <input id="cw-col" type="text" class="text-input" placeholder="例如：reconcile bank statements / reconcile differences" value="${esc(ui.cwCol)}" />
       </div>
       <div class="form-field">
         <label for="cw-example">英文商務例句（選填）</label>
-        <input id="cw-example" type="text" class="text-input" placeholder="例如：The accountant reconciled the monthly bank statement." />
+        <input id="cw-example" type="text" class="text-input" placeholder="例如：The accountant reconciled the monthly bank statement." value="${esc(ui.cwExample)}" />
       </div>
-      <button type="button" class="btn btn-primary" style="width:100%;" data-action="save-single-custom-word">✓ 儲存加入我的單字庫</button>
+      <button type="button" class="btn btn-primary" style="width:100%;" data-action="save-single-custom-word">儲存加入我的單字庫</button>
     ` : `
       <div class="form-field">
         <label for="cw-batch-text">每行輸入一筆單字（格式：<code>英文單字 - 中文解釋</code> 或 <code>單字 | 詞性 | 解釋 | 例句</code>）</label>
@@ -903,7 +1044,7 @@ function renderCustomWordModalContent() {
           placeholder="reconcile - 核對帳目；調解&#10;retainer | n. | 預付顧問費 | We paid the law firm a monthly retainer.&#10;subordinate - 部屬；下級的"
         ></textarea>
       </div>
-      <button type="button" class="btn btn-primary" style="width:100%;" data-action="save-batch-custom-words">⚡ 批次匯入至單字庫</button>
+      <button type="button" class="btn btn-primary" style="width:100%;" data-action="save-batch-custom-words">批次匯入至單字庫</button>
     `}
   `;
 }
@@ -921,16 +1062,24 @@ function renderHomeView() {
   const masteredWords = Object.values(state.srs).filter((s) => s.interval >= 3).length;
   const routine = computeDailyRoutine();
   const diag = computeFullDiagnostics(state, { vocabList: allVocab, questionIndex: QUESTION_INDEX });
-  const countdown = computeExamCountdown(state.prefs.examDate);
 
   const targetScore = state.prefs.targetScore || 860;
   const scoreGap = diag.est.score ? targetScore - diag.est.score : null;
-  const targetOptions = [550, 650, 730, 785, 860, 900, 950, 990];
+  const targetScoreOptions = [
+    { value: '550', label: '550 分', badge: '基礎門檻' },
+    { value: '650', label: '650 分', badge: '商務實務' },
+    { value: '730', label: '730 分', badge: '外商標準' },
+    { value: '785', label: '785 分', badge: '進階流利' },
+    { value: '860', label: '860 分', badge: '金色證書' },
+    { value: '900', label: '900 分', badge: '頂尖高分' },
+    { value: '950', label: '950 分', badge: '近滿分級' },
+    { value: '990', label: '990 分', badge: '滿分頂標' }
+  ];
 
   const heroCtaBtn = routine.allDone
-    ? `<button id="btn-start-daily-routine" class="btn btn-primary" data-action="go-routine-step" data-step="vocab">🏆 今日四步驟全數達標 · 自由加練</button>`
+    ? `<button id="btn-start-daily-routine" class="btn btn-primary" data-action="go-routine-step" data-step="vocab">今日四步驟全數達標 · 自由加練</button>`
     : `<button id="btn-start-daily-routine" class="btn btn-primary" data-action="go-routine-step" data-step="${routine.currentStep.key}">
-        ▶ ${routine.completedCount === 0 && routine.currentStep.current === 0
+        ${routine.completedCount === 0 && routine.currentStep.current === 0
           ? `開始今日第 1 步：${esc(routine.currentStep.title)}`
           : `繼續第 ${routine.currentStep.num} 步：${esc(routine.currentStep.title)}`}
       </button>`;
@@ -967,27 +1116,24 @@ function renderHomeView() {
                 ${scoreGap === null
                   ? esc(diag.est.label)
                   : scoreGap > 0
-                    ? `距目標還差 ${scoreGap} 分`
-                    : `🎉 已超越目標 +${Math.abs(scoreGap)} 分`}
+                    ? `距目標尚差 ${scoreGap} 分`
+                    : `已超越目標 +${Math.abs(scoreGap)} 分`}
               </span>
             </div>
 
-            <div class="hero-goal-controls">
-              <label class="hero-goal-item" for="hero-target-score-select">
-                <span>🎯 目標分數</span>
-                <select id="hero-target-score-select" class="hero-inline-select" aria-label="設定多益目標分數">
-                  ${targetOptions.map((sc) => `<option value="${sc}" ${targetScore === sc ? 'selected' : ''}>${sc} 分</option>`).join('')}
-                </select>
-              </label>
-
-              <label class="hero-goal-item" for="hero-exam-date-input">
-                <span>📅 考期</span>
-                <input id="hero-exam-date-input" type="date" class="hero-inline-date" value="${esc(state.prefs.examDate || '')}" aria-label="設定多益考試日期" />
-              </label>
-
-              <span class="hero-countdown-badge">${esc(countdown.badge)}</span>
+            <div class="hero-goal-controls" style="justify-content:space-between;">
+              ${renderCustomMenu({
+                menuId: 'hero-target-score',
+                kicker: '目標分數',
+                currentValue: String(targetScore),
+                variant: 'hero',
+                ariaLabel: '設定多益目標分數',
+                options: targetScoreOptions
+              })}
+              <span style="font-size:0.76rem; color:rgba(255,255,255,0.75);">
+                依每次單字與聽讀作答即時校正預測落點
+              </span>
             </div>
-            <div style="font-size:0.76rem; color:rgba(255,255,255,0.68);">${esc(countdown.detail)}</div>
           </div>
         </div>
 
@@ -1001,10 +1147,10 @@ function renderHomeView() {
           </div>
           <div class="hero-coach-actions">
             <button id="btn-hero-ai-drill" class="btn btn-gold btn-sm" data-action="start-ai-drill">
-              ⚡ 啟動 AI 弱點補強特訓 (5 題)
+              ${svgIcon('bolt', 14)} 啟動 AI 弱點補強特訓 (5 題)
             </button>
             <button class="btn btn-hero-ghost btn-sm" data-action="go-route" data-route="analytics">
-              📊 七大能力雷達與曲線
+              七大能力雷達與曲線
             </button>
           </div>
         </div>
@@ -1020,10 +1166,10 @@ function renderHomeView() {
           <div>
             <div style="font-weight:800; font-size:0.98rem;">
               ${checkSummary.checkedInToday
-                ? `✓ 今日已完成學習打卡！（${esc(checkSummary.todayRecord?.mood || '')}）`
+                ? `今日已完成學習打卡（${esc(stripEmoji(checkSummary.todayRecord?.mood || '專注高效'))}）`
                 : (today.wordsReviewed + today.questionsAnswered > 0
-                  ? `✨ 今日已累積 ${today.wordsReviewed + today.questionsAnswered} 次練習，快來蓋章完成今日打卡！`
-                  : '🔥 每日學習打卡挑戰：完成練習後蓋章累積連勝里程碑！')}
+                  ? `今日已累積 ${today.wordsReviewed + today.questionsAnswered} 次練習，可立即蓋章完成今日打卡`
+                  : '每日學習打卡挑戰：完成練習後蓋章累積連勝里程碑')}
             </div>
             <div style="font-size:0.81rem; color:var(--text-secondary); margin-top:0.15rem;">
               ${checkSummary.checkedInToday && checkSummary.todayRecord?.note
@@ -1034,9 +1180,9 @@ function renderHomeView() {
         </div>
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
           ${!checkSummary.checkedInToday ? `
-            <button id="btn-home-quick-checkin" class="btn btn-primary" data-action="open-checkin-modal">🔥 立即打卡蓋章</button>
+            <button id="btn-home-quick-checkin" class="btn btn-primary" data-action="open-checkin-modal">立即打卡蓋章</button>
           ` : `
-            <button id="btn-home-view-calendar" class="btn btn-secondary" data-action="open-checkin-modal">📅 查看打卡月曆與分享戰報</button>
+            <button id="btn-home-view-calendar" class="btn btn-secondary" data-action="open-checkin-modal">查看打卡月曆與分享戰報</button>
           `}
         </div>
       </div>
@@ -1072,7 +1218,7 @@ function renderHomeView() {
             <div class="routine-toolbar-title-row">
               <h2 id="routine-section-title" class="routine-toolbar-title">每日四步闖關清單</h2>
               <span class="routine-overall-pill ${routine.allDone ? 'all-done' : ''}">
-                ${routine.allDone ? '✓ 今日 4 / 4 步全數達標' : `今日進度 ${routine.completedCount} / ${routine.steps.length} 步`}
+                ${routine.allDone ? '今日 4 / 4 步全數達標' : `今日進度 ${routine.completedCount} / ${routine.steps.length} 步`}
               </span>
             </div>
             <p class="routine-toolbar-hint">點擊「− / ＋」或直接輸入數字即可自訂各步驟每日題數（設為 0 代表今日略過該步）。</p>
@@ -1102,9 +1248,9 @@ function renderHomeView() {
             if (step.skipped) {
               statusTag = `<span class="step-status-tag">今日略過</span>`;
             } else if (step.done) {
-              statusTag = `<span class="step-status-tag done">✓ 已達標</span>`;
+              statusTag = `<span class="step-status-tag done">已達標</span>`;
             } else if (isCurrent) {
-              statusTag = `<span class="step-status-tag current">● 目前步驟</span>`;
+              statusTag = `<span class="step-status-tag current">目前步驟</span>`;
             }
 
             const btnStyle = isCurrent ? 'btn-primary' : 'btn-secondary';
@@ -1112,7 +1258,7 @@ function renderHomeView() {
             return `
               <article id="routine-card-${step.key}" class="${rowCls}">
                 <div class="step-lead">
-                  <div class="step-index-badge" aria-hidden="true">${step.done ? '✓' : step.num}</div>
+                  <div class="step-index-badge" aria-hidden="true">${step.done ? svgIcon('check', 16) : step.num}</div>
                   <div class="step-info">
                     <div class="step-title-line">
                       <h3 class="step-title">Step ${step.num} · ${esc(step.title)}</h3>
@@ -1182,10 +1328,10 @@ function renderHomeView() {
             <strong>PRO 專項捷徑：</strong>瀏覽 10 大主題單字書、新增個人生字、限時單字快刷或練習超時題。
           </span>
           <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
-            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="books">📚 主題單字書櫃</button>
-            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="speed">⚡ 單字四選一快刷</button>
-            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="audio">🎧 聽音辨字測驗</button>
-            <button class="btn btn-secondary btn-sm" data-action="open-overpace">🐢 超時拖慢題</button>
+            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="books">主題單字書櫃</button>
+            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="speed">單字四選一快刷</button>
+            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="audio">聽音辨字測驗</button>
+            <button class="btn btn-secondary btn-sm" data-action="open-overpace">超時拖慢題</button>
           </div>
         </div>
       </div>
@@ -1194,7 +1340,7 @@ function renderHomeView() {
 }
 
 // ==========================================================================
-// VIEW 2: 單字庫與記憶特訓中心 (📚主題單字書 + 🗂完整單字庫 + SRS卡 + ⚡快刷 + 🎧聽音)
+// VIEW 2: 單字庫與記憶特訓中心 (主題單字書 + 完整單字庫 + SRS卡 + 快刷 + 聽音)
 // ==========================================================================
 function ensureCurrentVocabCard() {
   const { queue } = getDueVocabQueue();
@@ -1347,13 +1493,13 @@ function renderVocabView() {
         </p>
       </div>
       <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
-        <button class="btn btn-primary btn-sm" data-action="open-custom-word-modal">＋ 新增自訂生字</button>
+        <button class="btn btn-primary btn-sm" data-action="open-custom-word-modal">${svgIcon('plus', 14)} 新增自訂生字</button>
         <div class="segmented-tabs" role="tablist">
-          <button id="tab-vocab-books" class="seg-btn ${ui.vocabMode === 'books' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="books">📚 主題單字書</button>
-          <button id="tab-vocab-glossary" class="seg-btn ${ui.vocabMode === 'glossary' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="glossary">🗂 完整單字庫</button>
+          <button id="tab-vocab-books" class="seg-btn ${ui.vocabMode === 'books' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="books">主題單字書</button>
+          <button id="tab-vocab-glossary" class="seg-btn ${ui.vocabMode === 'glossary' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="glossary">完整單字庫</button>
           <button id="tab-vocab-srs" class="seg-btn ${ui.vocabMode === 'srs' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="srs">SRS 記憶卡</button>
-          <button id="tab-vocab-speed" class="seg-btn ${ui.vocabMode === 'speed' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="speed">⚡ 限時快刷</button>
-          <button id="tab-vocab-audio" class="seg-btn ${ui.vocabMode === 'audio' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="audio">🎧 聽音辨字</button>
+          <button id="tab-vocab-speed" class="seg-btn ${ui.vocabMode === 'speed' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="speed">限時快刷</button>
+          <button id="tab-vocab-audio" class="seg-btn ${ui.vocabMode === 'audio' ? 'active' : ''}" data-action="set-vocab-mode" data-mode="audio">聽音辨字</button>
         </div>
       </div>
     </div>
@@ -1396,10 +1542,10 @@ function renderVocabView() {
                     檢視詞表 (${total})
                   </button>
                   <button class="btn btn-primary btn-sm" data-action="study-wordbook" data-book="${book.id}" data-target-mode="srs" ${total === 0 ? 'disabled' : ''}>
-                    ${isSelected ? '▶ 繼續背此冊' : '選此冊背單字'}
+                    ${isSelected ? '繼續背此冊' : '選此冊背單字'}
                   </button>
                   <button class="btn btn-secondary btn-sm" data-action="study-wordbook" data-book="${book.id}" data-target-mode="speed" ${total === 0 ? 'disabled' : ''}>
-                    ⚡ 快刷此冊
+                    快刷此冊
                   </button>
                 </div>
               </article>
@@ -1431,23 +1577,42 @@ function renderVocabView() {
       );
     });
 
+    const bookMenuHtml = renderCustomMenu({
+      menuId: 'glossary-book',
+      kicker: '單字書',
+      currentValue: activeBookId,
+      ariaLabel: '切換單字書範圍',
+      options: WORDBOOKS.map((b) => ({
+        value: b.id,
+        label: b.title,
+        triggerLabel: `${b.title} (${getWordsForBook(b.id).length})`,
+        badge: `${getWordsForBook(b.id).length} 字`
+      }))
+    });
+
+    const posMenuHtml = renderCustomMenu({
+      menuId: 'glossary-pos',
+      kicker: '詞性',
+      currentValue: ui.vocabPosFilter,
+      ariaLabel: '篩選詞性',
+      options: [
+        { value: 'all', label: '全部詞性', badge: 'ALL' },
+        { value: 'n.', label: '名詞', badge: 'n.' },
+        { value: 'v.', label: '動詞', badge: 'v.' },
+        { value: 'adj.', label: '形容詞', badge: 'adj.' },
+        { value: 'adv.', label: '副詞', badge: 'adv.' }
+      ]
+    });
+
     return `
       <section>
         ${headerHtml}
         <div class="surface-card" style="padding:0.9rem 1.05rem; margin-bottom:1rem;">
           <div style="display:flex; flex-wrap:wrap; gap:0.6rem; align-items:center; justify-content:space-between; margin-bottom:0.65rem;">
             <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; flex:1; min-width:240px;">
-              <select id="glossary-book-select" class="select-control" aria-label="切換單字書範圍">
-                ${WORDBOOKS.map((b) => `<option value="${b.id}" ${activeBookId === b.id ? 'selected' : ''}>單字書：${esc(b.title)} (${getWordsForBook(b.id).length})</option>`).join('')}
-              </select>
-              <select id="glossary-pos-select" class="select-control" aria-label="篩選詞性">
-                <option value="all" ${ui.vocabPosFilter === 'all' ? 'selected' : ''}>全部詞性</option>
-                <option value="n." ${ui.vocabPosFilter === 'n.' ? 'selected' : ''}>n. 名詞</option>
-                <option value="v." ${ui.vocabPosFilter === 'v.' ? 'selected' : ''}>v. 動詞</option>
-                <option value="adj." ${ui.vocabPosFilter === 'adj.' ? 'selected' : ''}>adj. 形容詞</option>
-                <option value="adv." ${ui.vocabPosFilter === 'adv.' ? 'selected' : ''}>adv. 副詞</option>
-              </select>
-              <input id="vocab-search-input" type="search" class="text-input" style="flex:1; min-width:190px; height:34px;" placeholder="搜尋英文、中文、同義字或搭配詞…" value="${esc(ui.vocabSearch)}" />
+              ${bookMenuHtml}
+              ${posMenuHtml}
+              <input id="vocab-search-input" type="search" class="text-input" style="flex:1; min-width:190px; height:36px;" placeholder="搜尋英文、中文、同義字或搭配詞…" value="${esc(ui.vocabSearch)}" />
             </div>
             <span style="font-family:var(--font-mono); font-size:0.78rem; color:var(--text-muted);">顯示 ${list.length} / ${bookWords.length} 字</span>
           </div>
@@ -1458,7 +1623,7 @@ function renderVocabView() {
               { id: 'unseen', label: '未學新字' },
               { id: 'learning', label: '複習中' },
               { id: 'mastered', label: '已熟記' },
-              { id: 'saved', label: '★ 重點收藏' }
+              { id: 'saved', label: '重點收藏' }
             ].map((f) => `
               <button class="preset-chip ${ui.vocabFilter === f.id ? 'active' : ''}" data-action="set-vocab-filter" data-filter="${f.id}">${f.label}</button>
             `).join('')}
@@ -1467,7 +1632,7 @@ function renderVocabView() {
 
         ${list.length === 0 ? `
           <div class="surface-card">
-            目前此分類沒有符合條件的單字。您可以切換回「ETS 多益全題庫總詞庫」或點擊右上角「＋ 新增自訂生字」！
+            目前此分類沒有符合條件的單字。您可以切換回「ETS 多益全題庫總詞庫」或點擊右上角「新增自訂生字」。
           </div>
         ` : `
           <div class="vocab-grid">
@@ -1485,7 +1650,7 @@ function renderVocabView() {
                     </div>
                     <div style="display:flex; gap:0.25rem; align-items:center;">
                       <button class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${v.id}">
-                        ${saved ? '★ 已收藏' : '☆ 收藏'}
+                        ${svgIcon(saved ? 'bookmark-solid' : 'bookmark', 13)} ${saved ? '已收藏' : '收藏'}
                       </button>
                       ${v.custom ? `<button class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="delete-custom-word" data-id="${v.id}">刪除</button>` : ''}
                     </div>
@@ -1495,7 +1660,7 @@ function renderVocabView() {
                       <strong style="font-size:1.22rem;">${esc(v.word)}</strong>
                       <span style="color:var(--text-muted); font-size:0.85rem; margin-left:0.4rem;">${esc(v.pos)} ${esc(v.phonetic)}</span>
                     </div>
-                    <button class="audio-pill" data-action="speak-word" data-id="${v.id}">🔊 發音</button>
+                    <button class="audio-pill" data-action="speak-word" data-id="${v.id}">${svgIcon('volume', 13)} 發音</button>
                   </div>
                   <div style="font-weight:800; color:var(--brand-navy); margin-bottom:0.4rem;">${esc(v.meaning)}</div>
                   <div style="font-size:0.83rem; color:var(--text-secondary); margin-bottom:0.4rem;">${esc(v.example)}</div>
@@ -1513,8 +1678,8 @@ function renderVocabView() {
   const bookBanner = `
     <div style="display:flex; justify-content:center; margin-bottom:0.8rem;">
       <span class="active-book-pill">
-        📖 練習範圍：${esc(activeBookMeta.title)}（共 ${queue.length} 字）
-        <button type="button" style="text-decoration:underline; font-size:0.76rem; margin-left:0.35rem;" data-action="set-vocab-mode" data-mode="books">換單字書</button>
+        練習範圍：${esc(activeBookMeta.title)}（共 ${queue.length} 字）
+        <button type="button" style="text-decoration:underline; font-size:0.76rem; margin-left:0.35rem;" data-action="set-vocab-mode" data-mode="books">切換單字書</button>
       </span>
     </div>
   `;
@@ -1542,9 +1707,9 @@ function renderVocabView() {
 
             <div class="card-top-bar">
               <div style="display:flex; gap:0.45rem; align-items:center; flex-wrap:wrap;">
-                <span class="tag tag-part">${ui.vocabMode === 'speed' ? '⚡ 10秒限時快刷' : '🎧 多口音聽音辨字'}</span>
+                <span class="tag tag-part">${ui.vocabMode === 'speed' ? '10 秒限時快刷' : '多口音聽音辨字'}</span>
                 ${ui.vocabMode === 'speed' && !revealed ? `<span id="speed-timer-sec" class="pace-badge pace-normal">10.0s</span>` : ''}
-                ${ui.vocabCombo > 0 ? `<span class="combo-pill">🔥 連對 ${ui.vocabCombo}</span>` : ''}
+                ${ui.vocabCombo > 0 ? `<span class="combo-pill">連對 ${ui.vocabCombo}</span>` : ''}
               </div>
 
               ${ui.vocabMode === 'audio' ? `
@@ -1553,7 +1718,7 @@ function renderVocabView() {
                   <button class="preset-chip ${qz.spellMode ? 'active' : ''}" data-action="toggle-audio-spell" data-spell="1">聽音拼字挑戰</button>
                 </div>
               ` : `
-                <button class="audio-pill" data-action="speak-word" data-id="${wordObj.id}">🔊 發音</button>
+                <button class="audio-pill" data-action="speak-word" data-id="${wordObj.id}">${svgIcon('volume', 13)} 發音</button>
               `}
             </div>
 
@@ -1568,11 +1733,11 @@ function renderVocabView() {
             ` : `
               <div class="audio-mystery-box">
                 <div style="font-size:1.05rem; font-weight:800; margin-bottom:0.55rem;">
-                  ${revealed ? `${esc(wordObj.word)} <span style="font-weight:500; color:var(--text-secondary);">${esc(wordObj.phonetic)}</span>` : '🔊 請聽發音辨識正確商務單字'}
+                  ${revealed ? `${esc(wordObj.word)} <span style="font-weight:500; color:var(--text-secondary);">${esc(wordObj.phonetic)}</span>` : '請聽發音辨識正確商務單字'}
                 </div>
                 <div style="display:flex; justify-content:center; gap:0.5rem; flex-wrap:wrap;">
-                  <button class="btn btn-primary btn-sm" data-action="speak-word" data-id="${wordObj.id}">▶ 重播單字發音</button>
-                  <button class="btn btn-secondary btn-sm" data-action="speak-example" data-id="${wordObj.id}">🔊 聽商務例句提示</button>
+                  <button class="btn btn-primary btn-sm" data-action="speak-word" data-id="${wordObj.id}">${svgIcon('play', 12)} 重播單字發音</button>
+                  <button class="btn btn-secondary btn-sm" data-action="speak-example" data-id="${wordObj.id}">${svgIcon('volume', 13)} 聽商務例句提示</button>
                 </div>
               </div>
             `}
@@ -1596,7 +1761,7 @@ function renderVocabView() {
                 </div>
                 ${revealed ? `
                   <div style="margin-top:0.65rem; font-weight:700; color:${qz.spellCorrect ? 'var(--success)' : 'var(--danger)'};">
-                    ${qz.spellCorrect ? '✓ 拼寫完全正確！（已列為秒殺熟記）' : `✗ 正確拼法為：${esc(wordObj.word)} — ${esc(wordObj.meaning)}`}
+                    ${qz.spellCorrect ? '拼寫完全正確（已列為秒殺熟記）' : `正確拼法為：${esc(wordObj.word)} — ${esc(wordObj.meaning)}`}
                   </div>
                 ` : ''}
               </div>
@@ -1614,7 +1779,7 @@ function renderVocabView() {
                   return `
                     <button class="${cls}" data-action="answer-vocab-quiz" data-idx="${idx}" ${revealed ? 'disabled' : ''}>
                       <span><strong>[${idx + 1}]</strong> ${esc(labelText)}</span>
-                      ${revealed && opt.id === wordObj.id ? '<span>✓ 正解</span>' : ''}
+                      ${revealed && opt.id === wordObj.id ? '<span>正解</span>' : ''}
                     </button>
                   `;
                 }).join('')}
@@ -1623,12 +1788,12 @@ function renderVocabView() {
 
             ${revealed ? `
               <div class="vocab-back-details">
-                ${qz.timedOut ? `<p style="color:var(--danger); font-weight:700; margin:0 0 0.5rem;">⏰ 超過 10 秒未作答，已自動排入今日加強複習！</p>` : ''}
+                ${qz.timedOut ? `<p style="color:var(--danger); font-weight:700; margin:0 0 0.5rem;">超過 10 秒未作答，已自動排入今日加強複習。</p>` : ''}
                 ${!qz.timedOut && qz.chosenIdx !== null && qz.options[qz.chosenIdx]?.id === wordObj.id ? `
                   <p style="color:var(--success); font-weight:700; margin:0 0 0.5rem;">
                     ${qz.elapsedMs <= 4200 && ui.vocabMode === 'speed'
-                      ? `⚡ ${(qz.elapsedMs / 1000).toFixed(1)}s 秒殺正解！SRS 熟悉度大幅提升`
-                      : `✓ 答對了（用時 ${(qz.elapsedMs / 1000).toFixed(1)}s）！`}
+                      ? `${(qz.elapsedMs / 1000).toFixed(1)}s 秒殺正解，SRS 熟悉度大幅提升`
+                      : `答對了（用時 ${(qz.elapsedMs / 1000).toFixed(1)}s）`}
                   </p>
                 ` : ''}
                 <div class="collocation-list">
@@ -1666,7 +1831,7 @@ function renderVocabView() {
               <span class="tag tag-theme">${esc(THEMES[card.theme]?.label || card.theme)}</span>
             </div>
             <button id="btn-bookmark-word" class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${card.id}">
-              ${saved ? '★ 已加入收藏夾' : '☆ 加入收藏'}
+              ${svgIcon(saved ? 'bookmark-solid' : 'bookmark', 13)} ${saved ? '已加入收藏夾' : '加入收藏'}
             </button>
           </div>
 
@@ -1675,7 +1840,7 @@ function renderVocabView() {
             <div class="vocab-phonetic-row">
               <span>${esc(card.pos)}</span>
               <span>${esc(card.phonetic)}</span>
-              <button id="btn-speak-card-word" class="audio-pill" data-action="speak-word" data-id="${card.id}">🔊 單字發音</button>
+              <button id="btn-speak-card-word" class="audio-pill" data-action="speak-word" data-id="${card.id}">${svgIcon('volume', 13)} 單字發音</button>
             </div>
           </div>
 
@@ -1694,7 +1859,7 @@ function renderVocabView() {
               <div class="example-block">
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem;">
                   <p class="example-en">${esc(card.example)}</p>
-                  <button class="audio-pill" style="flex-shrink:0;" data-action="speak-example" data-id="${card.id}">🔊 朗讀例句</button>
+                  <button class="audio-pill" style="flex-shrink:0;" data-action="speak-example" data-id="${card.id}">${svgIcon('volume', 13)} 朗讀例句</button>
                 </div>
                 <p class="example-zh">${esc(card.translation)}</p>
               </div>
@@ -1733,7 +1898,7 @@ function renderVocabView() {
 }
 
 // ==========================================================================
-// Shared Question Card Renderer (with PRO Pace Diagnostics Badge!)
+// Shared Question Card Renderer (with PRO Pace Diagnostics Badge)
 // ==========================================================================
 function renderPaceBadgeHtml(q, reveal) {
   const targetSec = getTargetSecondsForQuestion(q);
@@ -1744,13 +1909,13 @@ function renderPaceBadgeHtml(q, reveal) {
   if (!recordedSec) return '';
 
   if (recordedSec <= Math.round(targetSec * 0.72)) {
-    return `<span class="pace-badge pace-fast">⚡ ${recordedSec}s 秒殺達標（標準 ${targetSec}s）</span>`;
+    return `<span class="pace-badge pace-fast">${recordedSec}s 秒殺達標（標準 ${targetSec}s）</span>`;
   }
   if (recordedSec <= targetSec) {
-    return `<span class="pace-badge pace-normal">⏱ ${recordedSec}s 配速穩健（標準 ${targetSec}s）</span>`;
+    return `<span class="pace-badge pace-normal">${recordedSec}s 配速穩健（標準 ${targetSec}s）</span>`;
   }
   const diff = recordedSec - targetSec;
-  return `<span class="pace-badge pace-slow">🐢 ${recordedSec}s 超時 +${diff}s（標準 ${targetSec}s）</span>`;
+  return `<span class="pace-badge pace-slow">${recordedSec}s 超時 +${diff}s（標準 ${targetSec}s）</span>`;
 }
 
 function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
@@ -1770,7 +1935,7 @@ function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
           ${renderPaceBadgeHtml(q, reveal)}
         </div>
         <button class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="question" data-id="${q.id}">
-          ${saved ? '★ 已收藏' : '☆ 收藏題目'}
+          ${svgIcon(saved ? 'bookmark-solid' : 'bookmark', 13)} ${saved ? '已收藏' : '收藏題目'}
         </button>
       </div>
 
@@ -1797,8 +1962,8 @@ function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
           return `
             <button class="${cls}" data-action="answer-question" data-qid="${q.id}" data-idx="${idx}" ${disabledAttr}>
               <span>${esc(displayLabel)}</span>
-              ${reveal && idx === q.answer ? '<span>✓ 正解</span>' : ''}
-              ${reveal && idx === chosen && chosen !== q.answer ? '<span>✗ 誤選</span>' : ''}
+              ${reveal && idx === q.answer ? '<span>正解</span>' : ''}
+              ${reveal && idx === chosen && chosen !== q.answer ? '<span>誤選</span>' : ''}
             </button>
           `;
         }).join('')}
@@ -1821,7 +1986,7 @@ function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
 }
 
 // ==========================================================================
-// VIEW 3: 聽力精聽與跟讀室 (abceed Single-Line Loop, Masking & Shadowing)
+// VIEW 3: 聽力精聽與跟讀室 (Single-Line Loop, Masking & Shadowing)
 // ==========================================================================
 function getFilteredListeningSets() {
   return LISTENING_SETS.filter((s) => s.part === ui.listeningPart);
@@ -1832,11 +1997,10 @@ function formatMaskedTranscriptHtml(text, maskMode) {
   if (maskMode === 'blind') {
     return `<span class="blind-blur" data-action="toggle-reveal-mask" title="點擊切換顯示/遮蔽此句">${esc(text)}</span>`;
   }
-  // 'cloze': mask content words of >= 5 letters
   return text.split(/(\s+)/).map((tok) => {
     const bare = tok.replace(/[^a-zA-Z]/g, '');
     if (bare.length >= 5) {
-      return `<span class="masked-token" data-action="toggle-reveal-mask" title="點擊偷看關鍵字">${esc(tok)}</span>`;
+      return `<span class="masked-token" data-action="toggle-reveal-mask" title="點擊檢視關鍵字">${esc(tok)}</span>`;
     }
     return esc(tok);
   }).join('');
@@ -1847,7 +2011,7 @@ function renderProTranscriptStudio(set) {
     <div class="transcript-box">
       <div class="transcript-studio-header">
         <div>
-          <strong style="font-size:0.86rem;">🎧 PRO 單句精聽與跟讀工作台</strong>
+          <strong style="font-size:0.86rem;">PRO 單句精聽與跟讀工作台</strong>
           <span style="font-size:0.76rem; color:var(--text-muted); margin-left:0.4rem;">支援單句無限循環與語音跟讀吻合度評測</span>
         </div>
         <div class="preset-group" role="group" aria-label="原文遮蔽模式切換">
@@ -1873,7 +2037,7 @@ function renderProTranscriptStudio(set) {
               </div>
               <div class="transcript-line-actions">
                 <button class="line-ctrl-btn" data-action="play-single-line" data-line-idx="${idx}" title="單句朗讀一次">
-                  ▶ 單句
+                  ${svgIcon('play', 11)} 單句
                 </button>
                 <button
                   class="line-ctrl-btn ${isLoopingThis ? 'active-loop' : ''}"
@@ -1881,7 +2045,7 @@ function renderProTranscriptStudio(set) {
                   data-line-idx="${idx}"
                   title="單句無限循環播放（再點一次停止）"
                 >
-                  ${isLoopingThis ? `⏹ 循環 #${ui.loopCycle}` : '🔁 循環'}
+                  ${isLoopingThis ? `${svgIcon('stop', 11)} 循環 #${ui.loopCycle}` : `${svgIcon('repeat', 12)} 循環`}
                 </button>
                 <button
                   class="line-ctrl-btn ${isRecordingThis ? 'active-rec' : ''}"
@@ -1889,7 +2053,7 @@ function renderProTranscriptStudio(set) {
                   data-line-idx="${idx}"
                   title="使用麥克風跟讀此句並比對發音吻合度"
                 >
-                  ${isRecordingThis ? '⏹ 完成錄音' : '🎙 跟讀'}
+                  ${isRecordingThis ? `${svgIcon('stop', 11)} 完成錄音` : `${svgIcon('mic', 12)} 跟讀`}
                 </button>
               </div>
             </div>
@@ -1901,11 +2065,11 @@ function renderProTranscriptStudio(set) {
                     <strong>口說吻合度 <span style="color:${shadowRes.score >= 75 ? 'var(--success)' : 'var(--warning)'};">${shadowRes.score}%</span>：</strong>
                     ${shadowRes.wordDiff.map((w) => `<span class="${w.hit ? 'word-hit' : 'word-miss'}">${esc(w.token)}</span>`).join(' ')}
                   ` : `
-                    <span>✓ 已完成跟讀錄音！點擊右側可回放對照母語者語調</span>
+                    <span>已完成跟讀錄音，點擊右側可回放對照母語者語調</span>
                   `}
                 </div>
                 ${shadowRes.audioUrl ? `
-                  <button class="audio-pill" data-action="play-shadow-recording" data-key="${shadowKey}">▶ 回放我的跟讀</button>
+                  <button class="audio-pill" data-action="play-shadow-recording" data-key="${shadowKey}">${svgIcon('play', 11)} 回放我的跟讀</button>
                 ` : ''}
               </div>
             ` : ''}
@@ -1948,7 +2112,7 @@ function renderListeningView() {
     return `
       <section>
         ${topTabs}
-        <div class="surface-card">目前篩選條件下此大題無對應題組，請將上方篩選切換回「全部難度／全部主題」。</div>
+        <div class="surface-card">此大題暫無對應題組。</div>
       </section>
     `;
   }
@@ -1958,6 +2122,31 @@ function renderListeningView() {
   const effectiveAccent = state.prefs.accent === 'auto' ? (set.accentHint || 'en-US') : state.prefs.accent;
   const allAnswered = set.questions.every((q) => ui.sessionAnswers[q.id] !== undefined);
 
+  const accentMenuHtml = renderCustomMenu({
+    menuId: 'listening-accent',
+    kicker: '口音',
+    currentValue: state.prefs.accent,
+    ariaLabel: '選擇英語口音',
+    options: [
+      { value: 'auto', label: '依題庫擬真', triggerLabel: `依題庫擬真 (${effectiveAccent})`, badge: effectiveAccent },
+      { value: 'en-US', label: '美式英語', triggerLabel: '美式英語 (US)', badge: 'US' },
+      { value: 'en-GB', label: '英式英語', triggerLabel: '英式英語 (UK)', badge: 'UK' },
+      { value: 'en-AU', label: '澳洲英語', triggerLabel: '澳洲英語 (AU)', badge: 'AU' }
+    ]
+  });
+
+  const rateMenuHtml = renderCustomMenu({
+    menuId: 'listening-rate',
+    kicker: '語速',
+    currentValue: String(Number(state.prefs.rate) || 1),
+    ariaLabel: '選擇語速',
+    options: [
+      { value: '0.85', label: '0.85x 慢速拆解', badge: '精聽' },
+      { value: '1', label: '1.0x 正式考速', badge: '標準' },
+      { value: '1.15', label: '1.15x 高倍速實戰', badge: '進階' }
+    ]
+  });
+
   return `
     <section>
       ${topTabs}
@@ -1965,23 +2154,14 @@ function renderListeningView() {
         <div class="audio-controls-row">
           <div style="display:flex; align-items:center; gap:0.55rem; flex-wrap:wrap;">
             <button id="btn-play-listening" class="btn btn-primary" data-action="toggle-play-listening">
-              ${ui.isPlayingAudio && ui.loopingLineIdx === -1 ? '⏹ 停止播放' : '▶ 播放整組音檔'}
+              ${ui.isPlayingAudio && ui.loopingLineIdx === -1 ? `${svgIcon('stop', 13)} 停止播放` : `${svgIcon('play', 13)} 播放整組音檔`}
             </button>
-            <select id="listening-accent-select" class="select-control" aria-label="選擇英語口音">
-              <option value="auto" ${state.prefs.accent === 'auto' ? 'selected' : ''}>口音：依題庫擬真 (${effectiveAccent})</option>
-              <option value="en-US" ${state.prefs.accent === 'en-US' ? 'selected' : ''}>口音：美式英語 (US)</option>
-              <option value="en-GB" ${state.prefs.accent === 'en-GB' ? 'selected' : ''}>口音：英式英語 (UK)</option>
-              <option value="en-AU" ${state.prefs.accent === 'en-AU' ? 'selected' : ''}>口音：澳洲英語 (AU)</option>
-            </select>
-            <select id="listening-rate-select" class="select-control" aria-label="選擇語速">
-              <option value="0.85" ${Number(state.prefs.rate) === 0.85 ? 'selected' : ''}>語速：0.85x 慢速拆解</option>
-              <option value="1" ${Number(state.prefs.rate) === 1 ? 'selected' : ''}>語速：1.0x 正式考速</option>
-              <option value="1.15" ${Number(state.prefs.rate) === 1.15 ? 'selected' : ''}>語速：1.15x 高倍速實戰</option>
-            </select>
+            ${accentMenuHtml}
+            ${rateMenuHtml}
           </div>
           <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
             <button class="btn btn-secondary btn-sm" data-action="toggle-transcript">
-              ${ui.showTranscript || allAnswered ? '收合精聽工作台' : '🎧 開啟單句循環 / 跟讀工作台'}
+              ${ui.showTranscript || allAnswered ? '收合精聽工作台' : '開啟單句循環 / 跟讀工作台'}
             </button>
             <button class="btn btn-secondary btn-sm" data-action="listening-prev" ${ui.listeningIndex === 0 ? 'disabled' : ''}>上一題組</button>
             ${!atLastSet ? `
@@ -2055,7 +2235,7 @@ function renderReadingView() {
     return `
       <section>
         ${topTabs}
-        <div class="surface-card">目前篩選的難度或主題在此大題暫無題目，請將上方篩選切換為「全部難度／全部主題」查看完整題庫。</div>
+        <div class="surface-card">此大題暫無題目。</div>
       </section>
     `;
   }
@@ -2071,7 +2251,7 @@ function renderReadingView() {
         <div class="quiz-toolbar">
           <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
             <span id="live-timer-pill" class="timer-pill" data-target="${ui.examMode ? targetTotal : (currentQ.targetSeconds || 25)}">
-              ⏱ 用時 <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span>
+              ${svgIcon('clock', 13)} 用時 <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span>
               / 金證標準 ${formatSeconds(ui.examMode ? targetTotal : (currentQ.targetSeconds || 25))}
             </span>
             <button class="btn btn-secondary btn-sm" data-action="toggle-exam-mode">
@@ -2141,7 +2321,7 @@ function renderReadingView() {
       <div class="quiz-toolbar">
         <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
           <span id="live-timer-pill" class="timer-pill" data-target="${set.targetSeconds || 180}">
-            ⏱ 本組用時 <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span>
+            ${svgIcon('clock', 13)} 本組用時 <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span>
             / 金證建議 ${formatSeconds(set.targetSeconds || 180)}
           </span>
           <button class="btn btn-secondary btn-sm" data-action="toggle-exam-mode">
@@ -2199,7 +2379,7 @@ function renderAnalyticsView() {
       <section>
         <div class="page-title-row">
           <div>
-            <h1 class="page-heading">⚡ ${esc(ui.aiDrillTitle)}</h1>
+            <h1 class="page-heading">${esc(stripEmoji(ui.aiDrillTitle))}</h1>
             <p class="page-subheading">根據您的七大能力雷達與配速紀錄，精選最能快速拉升預測分數的題組。</p>
           </div>
           <button class="btn btn-secondary btn-sm" data-action="exit-ai-drill">結束特訓返回雷達圖</button>
@@ -2209,14 +2389,14 @@ function renderAnalyticsView() {
           <div style="display:flex; gap:0.5rem; align-items:center;">
             <span class="tag tag-part">特訓進度 ${ui.aiDrillCursor + 1} / ${ui.aiDrillQueue.length}</span>
             <span id="live-timer-pill" class="timer-pill" data-target="${tSec}">
-              ⏱ 本題計時 <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span> / 標準 ${formatSeconds(tSec)}
+              ${svgIcon('clock', 13)} 本題計時 <span id="live-timer-readout">${formatSeconds(ui.timerSec)}</span> / 標準 ${formatSeconds(tSec)}
             </span>
           </div>
           <div>
             ${ui.aiDrillCursor < ui.aiDrillQueue.length - 1 ? `
               <button class="btn btn-primary btn-sm" data-action="next-ai-drill">下一題特訓 →</button>
             ` : hasAnswered ? `
-              <button class="btn btn-primary btn-sm" data-action="exit-ai-drill">✓ 完成特訓查看最新落點 →</button>
+              <button class="btn btn-primary btn-sm" data-action="exit-ai-drill">完成特訓查看最新落點 →</button>
             ` : ''}
           </div>
         </div>
@@ -2226,7 +2406,7 @@ function renderAnalyticsView() {
             <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
               <strong>聽力特訓音檔：${esc(q.parentSet.title || '')}</strong>
               <button class="btn btn-primary btn-sm" data-action="toggle-play-retry-audio" data-qid="${q.id}">
-                ${ui.isPlayingAudio ? '⏹ 停止播放' : '▶ 播放本題音檔'}
+                ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 播放本題音檔`}
               </button>
             </div>
             ${q.parentSet.sceneSvg ? `<div class="scene-frame">${q.parentSet.sceneSvg}</div>` : ''}
@@ -2258,11 +2438,11 @@ function renderAnalyticsView() {
         </div>
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
           <button id="btn-analytics-ai-drill" class="btn btn-primary" data-action="start-ai-drill">
-            ⚡ 啟動 AI 弱點補強特訓 (5 題)
+            ${svgIcon('bolt', 14)} 啟動 AI 弱點補強特訓 (5 題)
           </button>
           ${diag.paceSummary.overPaceItems.length > 0 ? `
             <button class="btn btn-secondary" data-action="start-overpace-drill">
-              🐢 超時題限時提速 (${diag.paceSummary.overPaceItems.length})
+              超時題限時提速 (${diag.paceSummary.overPaceItems.length})
             </button>
           ` : ''}
         </div>
@@ -2349,8 +2529,8 @@ function renderAnalyticsView() {
           ${diag.paceSummary.overPaceItems.length === 0 ? `
             <p style="font-size:0.86rem; color:var(--text-secondary); margin:0.5rem 0 0;">
               ${diag.paceSummary.attemptedCount === 0
-                ? '尚未累積計時作答紀錄。前往「聽力」或「閱讀」刷題，系統將自動偵測超時拖慢題！'
-                : '⚡ 表現優異！目前所有已作答題目皆在金色證書建議秒數內完成。'}
+                ? '尚未累積計時作答紀錄。前往「聽力」或「閱讀」刷題，系統將自動偵測超時拖慢題。'
+                : '表現優異：目前所有已作答題目皆在金色證書建議秒數內完成。'}
             </p>
           ` : `
             <div style="display:flex; flex-direction:column; gap:0.55rem; margin-top:0.5rem;">
@@ -2363,7 +2543,7 @@ function renderAnalyticsView() {
                 </div>
               `).join('')}
               <div style="display:flex; justify-content:flex-end; margin-top:0.35rem;">
-                <button class="btn btn-secondary btn-sm" data-action="start-overpace-drill">⚡ 立即重練全部 ${diag.paceSummary.overPaceItems.length} 題超時題 →</button>
+                <button class="btn btn-secondary btn-sm" data-action="start-overpace-drill">立即重練全部 ${diag.paceSummary.overPaceItems.length} 題超時題 →</button>
               </div>
             </div>
           `}
@@ -2395,7 +2575,7 @@ function renderNotebookView() {
       </div>
       <div class="segmented-tabs" role="tablist">
         <button class="seg-btn ${ui.notebookTab === 'mistakes' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="mistakes">待訂正 (${unresolvedIds.length})</button>
-        <button class="seg-btn ${ui.notebookTab === 'overpace' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="overpace">🐢 超時題 (${overPaceIds.length})</button>
+        <button class="seg-btn ${ui.notebookTab === 'overpace' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="overpace">超時題 (${overPaceIds.length})</button>
         <button class="seg-btn ${ui.notebookTab === 'resolved' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="resolved">已學會 (${resolvedIds.length})</button>
         <button class="seg-btn ${ui.notebookTab === 'savedWords' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="savedWords">收藏單字 (${savedWordIds.length})</button>
         <button class="seg-btn ${ui.notebookTab === 'savedQuestions' ? 'active' : ''}" data-action="set-notebook-tab" data-tab="savedQuestions">收藏題目 (${savedQuestionIds.length})</button>
@@ -2423,7 +2603,7 @@ function renderNotebookView() {
             <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
               <strong>聽力重聽：${esc(q.parentSet.title || '')}</strong>
               <button class="btn btn-primary btn-sm" data-action="toggle-play-retry-audio" data-qid="${q.id}">
-                ${ui.isPlayingAudio ? '⏹ 停止播放' : '▶ 重播本題音檔'}
+                ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 重播本題音檔`}
               </button>
             </div>
             ${q.parentSet.sceneSvg ? `<div class="scene-frame">${q.parentSet.sceneSvg}</div>` : ''}
@@ -2450,7 +2630,7 @@ function renderNotebookView() {
       return `
         <section>
           ${headerHtml}
-          <div class="surface-card">太棒了！目前沒有待訂正的錯題。可切換至「🐢 超時題」提速或前往 AI 診斷啟動弱點特訓！</div>
+          <div class="surface-card">目前沒有待訂正的錯題。可切換至「超時題」提速或前往 AI 診斷啟動弱點特訓。</div>
         </section>
       `;
     }
@@ -2460,7 +2640,7 @@ function renderNotebookView() {
         ${headerHtml}
         <div style="margin-bottom:1rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem;">
           <span style="font-size:0.88rem; color:var(--text-secondary);">共 ${unresolvedIds.length} 題待複習消滅</span>
-          <button id="btn-start-retry" class="btn btn-primary" data-action="start-retry">▶ 啟動錯題重練測驗</button>
+          <button id="btn-start-retry" class="btn btn-primary" data-action="start-retry">${svgIcon('play', 12)} 啟動錯題重練測驗</button>
         </div>
         <div class="question-stack">
           ${unresolvedIds.map((id) => {
@@ -2475,7 +2655,7 @@ function renderNotebookView() {
                     <span class="tag" style="background:var(--danger-soft); color:var(--danger);">累計答錯 ${m.wrongCount} 次</span>
                     <span class="tag ${q.level === 'gold' ? 'tag-gold' : 'tag-foundation'}">${q.level === 'gold' ? '750–860+' : '550–700'}</span>
                   </div>
-                  <button class="btn btn-ghost btn-sm" data-action="mark-resolved" data-id="${id}">✓ 手動標為已學會</button>
+                  <button class="btn btn-ghost btn-sm" data-action="mark-resolved" data-id="${id}">手動標為已學會</button>
                 </div>
                 <p class="q-stem">${esc(q.spokenPrompt || q.stem)}</p>
                 <p style="font-size:0.86rem; color:var(--danger); margin:0.25rem 0;">上次誤選：${esc(q.options[m.lastChoice] || '—')}</p>
@@ -2494,14 +2674,14 @@ function renderNotebookView() {
 
   if (ui.notebookTab === 'overpace') {
     if (!overPaceIds.length) {
-      return `<section>${headerHtml}<div class="surface-card">目前沒有超時拖慢題紀錄！您的作答節奏非常穩健。</div></section>`;
+      return `<section>${headerHtml}<div class="surface-card">目前沒有超時拖慢題紀錄，您的作答節奏非常穩健。</div></section>`;
     }
     return `
       <section>
         ${headerHtml}
         <div style="margin-bottom:1rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem;">
           <span style="font-size:0.88rem; color:var(--text-secondary);">以下題目作答時間超過金色證書建議秒數，重練並在時限內作答即可解除超時標記</span>
-          <button class="btn btn-primary" data-action="start-overpace-retry">⚡ 啟動超時題提速重練</button>
+          <button class="btn btn-primary" data-action="start-overpace-retry">${svgIcon('bolt', 14)} 啟動超時題提速重練</button>
         </div>
         <div class="question-stack">
           ${overPaceIds.map((id) => {
@@ -2513,7 +2693,7 @@ function renderNotebookView() {
                 <div class="q-header">
                   <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
                     <span class="tag tag-part">${esc(q.part.toUpperCase())}</span>
-                    <span class="pace-badge pace-slow">🐢 上次耗時 ${st.lastTimeSec}s（標準 ${tSec}s）</span>
+                    <span class="pace-badge pace-slow">上次耗時 ${st.lastTimeSec}s（標準 ${tSec}s）</span>
                   </div>
                 </div>
                 <p class="q-stem">${esc(q.spokenPrompt || q.stem)}</p>
@@ -2539,7 +2719,7 @@ function renderNotebookView() {
             return `
               <article class="surface-card">
                 <div class="q-header">
-                  <span class="tag" style="background:var(--success-soft); color:var(--success);">✓ 已訂正學會 · ${esc(q.part.toUpperCase())}</span>
+                  <span class="tag" style="background:var(--success-soft); color:var(--success);">已訂正學會 · ${esc(q.part.toUpperCase())}</span>
                 </div>
                 <p class="q-stem">${esc(q.spokenPrompt || q.stem)}</p>
                 <p style="font-size:0.86rem; color:var(--success); font-weight:700; margin:0;">正解：${esc(q.options[q.answer])}</p>
@@ -2553,7 +2733,7 @@ function renderNotebookView() {
 
   if (ui.notebookTab === 'savedWords') {
     if (!savedWordIds.length) {
-      return `<section>${headerHtml}<div class="surface-card">尚未收藏任何單字，在單字卡右上角點擊「☆ 加入收藏」即可將重點單字收錄於此。</div></section>`;
+      return `<section>${headerHtml}<div class="surface-card">尚未收藏任何單字，在單字卡右上角點擊「加入收藏」即可將重點單字收錄於此。</div></section>`;
     }
     return `
       <section>
@@ -2567,7 +2747,7 @@ function renderNotebookView() {
                 <div class="card-top-bar">
                   <strong>${esc(v.word)} <span style="font-weight:400; color:var(--text-muted);">${esc(v.phonetic)}</span></strong>
                   <div style="display:flex; gap:0.35rem;">
-                    <button class="audio-pill" data-action="speak-word" data-id="${v.id}">🔊</button>
+                    <button class="audio-pill" data-action="speak-word" data-id="${v.id}">${svgIcon('volume', 13)} 發音</button>
                     <button class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${v.id}">移除收藏</button>
                   </div>
                 </div>
@@ -2583,7 +2763,7 @@ function renderNotebookView() {
   }
 
   if (!savedQuestionIds.length) {
-    return `<section>${headerHtml}<div class="surface-card">尚未收藏任何題目，作答時點擊「☆ 收藏題目」即可隨時回來複習。</div></section>`;
+    return `<section>${headerHtml}<div class="surface-card">尚未收藏任何題目，作答時點擊「收藏題目」即可隨時回來複習。</div></section>`;
   }
   return `
     <section>
@@ -2624,27 +2804,6 @@ function renderMain() {
   else if (ui.route === 'analytics') root.innerHTML = renderAnalyticsView();
   else if (ui.route === 'notebook') root.innerHTML = renderNotebookView();
 
-  // Wire Hero Goal Controls on Home View
-  const targetScoreSel = document.getElementById('hero-target-score-select');
-  if (targetScoreSel) {
-    targetScoreSel.addEventListener('change', (e) => {
-      updateGoalPrefs(state, { targetScore: Number(e.target.value) });
-      showToast(`已將目標分數更新為 ${state.prefs.targetScore} 分`);
-      renderMain();
-      scheduleBackgroundSync();
-    });
-  }
-
-  const examDateInput = document.getElementById('hero-exam-date-input');
-  if (examDateInput) {
-    examDateInput.addEventListener('change', (e) => {
-      updateGoalPrefs(state, { examDate: e.target.value });
-      showToast(e.target.value ? `已設定多益考試日期：${e.target.value}` : '已清除考試日期');
-      renderMain();
-      scheduleBackgroundSync();
-    });
-  }
-
   // Wire inline daily step target inputs on Home View
   document.querySelectorAll('[data-step-target-input]').forEach((inputEl) => {
     inputEl.addEventListener('change', (e) => {
@@ -2672,27 +2831,7 @@ function renderMain() {
     });
   }
 
-  // Wire Vocab Glossary Controls
-  const glossaryBookSel = document.getElementById('glossary-book-select');
-  if (glossaryBookSel) {
-    glossaryBookSel.addEventListener('change', (e) => {
-      state.prefs.activeWordbook = e.target.value;
-      saveState(state);
-      ui.currentCardId = null;
-      ui.vocabQuiz = null;
-      renderMain();
-      scheduleBackgroundSync();
-    });
-  }
-
-  const glossaryPosSel = document.getElementById('glossary-pos-select');
-  if (glossaryPosSel) {
-    glossaryPosSel.addEventListener('change', (e) => {
-      ui.vocabPosFilter = e.target.value;
-      renderMain();
-    });
-  }
-
+  // Wire Vocab Glossary Search
   const searchInput = document.getElementById('vocab-search-input');
   if (searchInput) {
     searchInput.addEventListener('input', (e) => {
@@ -2703,23 +2842,6 @@ function renderMain() {
         restored.focus();
         restored.setSelectionRange(restored.value.length, restored.value.length);
       }
-    });
-  }
-
-  const accentSel = document.getElementById('listening-accent-select');
-  if (accentSel) {
-    accentSel.addEventListener('change', (e) => {
-      state.prefs.accent = e.target.value;
-      saveState(state);
-      renderMain();
-    });
-  }
-
-  const rateSel = document.getElementById('listening-rate-select');
-  if (rateSel) {
-    rateSel.addEventListener('change', (e) => {
-      state.prefs.rate = Number(e.target.value);
-      saveState(state);
     });
   }
 }
@@ -2747,6 +2869,84 @@ async function handleActionClick(btn) {
   const action = btn.dataset.action;
   if (!action) return;
 
+  // Bespoke Custom Dropdown Menu Actions
+  if (action === 'toggle-cmenu') {
+    const menuId = btn.dataset.menuId;
+    if (menuId === 'cw-pos' || menuId === 'cw-theme') {
+      syncCustomWordDraft();
+      ui.openMenuId = ui.openMenuId === menuId ? null : menuId;
+      renderCustomWordModalContent();
+      return;
+    }
+    ui.openMenuId = ui.openMenuId === menuId ? null : menuId;
+    renderMain();
+    return;
+  }
+
+  if (action === 'select-cmenu') {
+    const menuId = btn.dataset.menuId;
+    const val = btn.dataset.value;
+    ui.openMenuId = null;
+
+    if (menuId === 'hero-target-score') {
+      updateGoalPrefs(state, { targetScore: Number(val) });
+      showToast(`已將目標分數更新為 ${state.prefs.targetScore} 分`);
+      renderMain();
+      scheduleBackgroundSync();
+      return;
+    }
+
+    if (menuId === 'glossary-book') {
+      state.prefs.activeWordbook = val;
+      saveState(state);
+      ui.currentCardId = null;
+      ui.vocabQuiz = null;
+      renderMain();
+      scheduleBackgroundSync();
+      return;
+    }
+
+    if (menuId === 'glossary-pos') {
+      ui.vocabPosFilter = val;
+      renderMain();
+      return;
+    }
+
+    if (menuId === 'listening-accent') {
+      state.prefs.accent = val;
+      saveState(state);
+      renderMain();
+      return;
+    }
+
+    if (menuId === 'listening-rate') {
+      state.prefs.rate = Number(val);
+      saveState(state);
+      renderMain();
+      return;
+    }
+
+    if (menuId === 'cw-pos') {
+      syncCustomWordDraft();
+      ui.cwPos = val;
+      renderCustomWordModalContent();
+      return;
+    }
+
+    if (menuId === 'cw-theme') {
+      syncCustomWordDraft();
+      ui.cwTheme = val;
+      renderCustomWordModalContent();
+      return;
+    }
+    return;
+  }
+
+  // Close any open custom menu when clicking other actions
+  if (ui.openMenuId) {
+    ui.openMenuId = null;
+  }
+
   // Daily Check-in Modal Actions
   if (action === 'open-checkin-modal') {
     openCheckInModal();
@@ -2762,7 +2962,7 @@ async function handleActionClick(btn) {
   if (action === 'set-checkin-mood') {
     const noteEl = document.getElementById('checkin-note-input');
     if (noteEl) ui.checkInNote = noteEl.value;
-    ui.checkInMood = btn.dataset.mood || '🔥 狀態絕佳';
+    ui.checkInMood = btn.dataset.mood || '專注高效';
     renderCheckInModalContent();
     return;
   }
@@ -2773,7 +2973,7 @@ async function handleActionClick(btn) {
     const wasChecked = getCheckInSummary(state).checkedInToday;
     performDailyCheckIn(state, {
       dateKey: getTodayKey(),
-      mood: ui.checkInMood,
+      mood: stripEmoji(ui.checkInMood) || '專注高效',
       note: ui.checkInNote,
       isMakeup: false
     });
@@ -2781,7 +2981,7 @@ async function handleActionClick(btn) {
     updateCheckInHeaderBadge();
     renderCheckInModalContent();
     renderMain();
-    showToast(wasChecked ? '✓ 已更新今日打卡心情與小記！' : `🎉 今日打卡蓋章成功！目前連勝 ${afterSum.checkInStreak} 天！`);
+    showToast(wasChecked ? '已更新今日打卡狀態與小記' : `今日打卡蓋章成功，目前連勝 ${afterSum.checkInStreak} 天`);
     scheduleBackgroundSync();
     return;
   }
@@ -2795,7 +2995,7 @@ async function handleActionClick(btn) {
     }
     performDailyCheckIn(state, {
       dateKey: targetDate,
-      mood: '🃏 補簽救回連勝',
+      mood: '補簽救回連勝',
       note: '使用補簽卡補打卡',
       isMakeup: true
     });
@@ -2803,7 +3003,7 @@ async function handleActionClick(btn) {
     updateCheckInHeaderBadge();
     renderCheckInModalContent();
     renderMain();
-    showToast(`🃏 已成功補簽 ${targetDate}！目前連勝 ${sumAfter.checkInStreak} 天（剩餘補簽卡 ${sumAfter.makeupCardsLeft} 張）`);
+    showToast(`已成功補簽 ${targetDate}，目前連勝 ${sumAfter.checkInStreak} 天（剩餘補簽卡 ${sumAfter.makeupCardsLeft} 張）`);
     scheduleBackgroundSync();
     return;
   }
@@ -2815,15 +3015,15 @@ async function handleActionClick(btn) {
     const todayProg = getTodayProgress(state);
     const est = estimateToeicScore(state);
     const shareLines = [
-      `【TOEIC Stride 每日學習打卡戰報】📅 ${getTodayKey()}`,
-      `🔥 連續打卡：第 ${Math.max(1, sum.checkInStreak)} 天（累積 ${Math.max(1, sum.totalCheckIns)} 天）`,
-      `📚 今日進度：單字複習 ${todayProg.wordsReviewed} 字 ｜ 聽讀刷題 ${todayProg.questionsAnswered} 題`,
-      est.score ? `🎯 AI 預估落點：${est.score} 分（目標 ${state.prefs.targetScore || 860} 分）` : `🎯 目標分數：${state.prefs.targetScore || 860} 分`,
-      `💬 今日狀態：${ui.checkInMood}${ui.checkInNote ? ` — 「${ui.checkInNote}」` : ''}`
+      `【TOEIC Stride 每日學習打卡戰報】 ${getTodayKey()}`,
+      `連續打卡：第 ${Math.max(1, sum.checkInStreak)} 天（累積 ${Math.max(1, sum.totalCheckIns)} 天）`,
+      `今日進度：單字複習 ${todayProg.wordsReviewed} 字 ｜ 聽讀刷題 ${todayProg.questionsAnswered} 題`,
+      est.score ? `AI 預估落點：${est.score} 分（目標 ${state.prefs.targetScore || 860} 分）` : `目標分數：${state.prefs.targetScore || 860} 分`,
+      `今日狀態：${stripEmoji(ui.checkInMood)}${ui.checkInNote ? ` — 「${ui.checkInNote}」` : ''}`
     ];
     try {
       await navigator.clipboard.writeText(shareLines.join('\n'));
-      showToast('📋 已複製今日打卡戰報！可直接貼至 LINE / IG / Threads 分享');
+      showToast('已複製今日打卡戰報，可直接貼上分享');
     } catch {
       showToast('戰報已準備完成（此瀏覽器限制自動剪貼簿存取）');
     }
@@ -2888,36 +3088,41 @@ async function handleActionClick(btn) {
   }
 
   if (action === 'close-custom-word-modal') {
+    ui.openMenuId = null;
     const m = document.getElementById('custom-word-modal');
     if (m) m.hidden = true;
     return;
   }
 
   if (action === 'set-custom-word-tab') {
+    syncCustomWordDraft();
+    ui.openMenuId = null;
     ui.customWordTab = btn.dataset.tab || 'single';
     renderCustomWordModalContent();
     return;
   }
 
   if (action === 'save-single-custom-word') {
-    const word = document.getElementById('cw-word')?.value || '';
-    const pos = document.getElementById('cw-pos')?.value || 'n.';
-    const theme = document.getElementById('cw-theme')?.value || 'office';
-    const meaning = document.getElementById('cw-meaning')?.value || '';
-    const collocations = document.getElementById('cw-col')?.value || '';
-    const example = document.getElementById('cw-example')?.value || '';
+    syncCustomWordDraft();
+    const word = ui.cwWord;
+    const pos = ui.cwPos || 'n.';
+    const theme = ui.cwTheme || 'office';
+    const meaning = ui.cwMeaning;
+    const collocations = ui.cwCol;
+    const example = ui.cwExample;
 
     if (!word.trim() || !meaning.trim()) {
-      showToast('⚠️ 請至少填寫「英文單字」與「中文解釋」');
+      showToast('請至少填寫「英文單字」與「中文解釋」');
       return;
     }
     const created = addCustomWord(state, { word, pos, theme, meaning, collocations, example });
     if (created) {
+      ui.openMenuId = null;
       const m = document.getElementById('custom-word-modal');
       if (m) m.hidden = true;
       ui.currentCardId = null;
       renderMain();
-      showToast(`✓ 已新增「${created.word}」至專屬單字庫！`);
+      showToast(`已新增「${created.word}」至專屬單字庫`);
       scheduleBackgroundSync();
     }
     return;
@@ -2927,14 +3132,15 @@ async function handleActionClick(btn) {
     const raw = document.getElementById('cw-batch-text')?.value || '';
     const count = batchImportCustomWords(state, raw);
     if (count <= 0) {
-      showToast('⚠️ 未偵測到有效格式，請以「英文單字 - 中文解釋」每行一筆輸入');
+      showToast('未偵測到有效格式，請以「英文單字 - 中文解釋」每行一筆輸入');
       return;
     }
+    ui.openMenuId = null;
     const m = document.getElementById('custom-word-modal');
     if (m) m.hidden = true;
     ui.currentCardId = null;
     renderMain();
-    showToast(`⚡ 成功批次匯入 ${count} 個自訂生字至單字庫！`);
+    showToast(`成功批次匯入 ${count} 個自訂生字至單字庫`);
     scheduleBackgroundSync();
     return;
   }
@@ -3012,7 +3218,7 @@ async function handleActionClick(btn) {
 
   if (action === 'start-overpace-drill') {
     const ids = getOverPaceQuestionIds();
-    launchQuestionDrillQueue(ids.slice(0, 8), '🐢 超時拖慢題限時提速特訓');
+    launchQuestionDrillQueue(ids.slice(0, 8), '超時拖慢題限時提速特訓');
     return;
   }
 
@@ -3211,7 +3417,7 @@ async function handleActionClick(btn) {
       if (!isCorrect) {
         showToast('已自動收錄至「錯題本」供考前複盤');
       } else if (ui.route === 'notebook' && ui.retryMode) {
-        showToast(qSec <= targetSec ? '⚡ 訂正成功且配速達標！' : '✓ 訂正成功！下次可再加快配速');
+        showToast(qSec <= targetSec ? '訂正成功且配速達標' : '訂正成功，下次可再加快配速');
       }
 
       const activeKey = (ui.route === 'notebook' && ui.retryMode)
@@ -3252,7 +3458,7 @@ async function handleActionClick(btn) {
     }
     const afterRoutine = computeDailyRoutine();
     updateNavBadges();
-    showToast(`批改完成：答對 ${correctCount} / ${targetQuestions.length} 題！`);
+    showToast(`批改完成：答對 ${correctCount} / ${targetQuestions.length} 題`);
     notifyRoutineTransition(beforeRoutine, afterRoutine, 'reading');
     renderMain();
     scheduleBackgroundSync();
@@ -3416,7 +3622,7 @@ async function handleActionClick(btn) {
         const prevUrl = ui.shadowResults[shadowKey]?.audioUrl || null;
         if (recognized && result) {
           ui.shadowResults[shadowKey] = { ...result, recognized: true, audioUrl: prevUrl };
-          showToast(`🎙 跟讀評分完成：口說吻合度 ${result.score}%`);
+          showToast(`跟讀評分完成：口說吻合度 ${result.score}%`);
         } else {
           ui.shadowResults[shadowKey] = {
             score: 0,
@@ -3434,7 +3640,7 @@ async function handleActionClick(btn) {
       ui.shadowingLineIdx = -1;
       renderMain();
     } else {
-      showToast('🎙 請開始開口跟讀此句，唸完後點擊「⏹ 完成錄音」');
+      showToast('請開始開口跟讀此句，唸完後點擊「完成錄音」');
     }
     return;
   }
@@ -3649,7 +3855,7 @@ function setupSyncModal() {
     if (syncCfg.token && syncCfg.gistId) {
       statusBanner?.classList.add('is-connected');
       const dt = syncCfg.lastSyncAt ? new Date(syncCfg.lastSyncAt).toLocaleString('zh-TW') : '剛剛';
-      statusMsg.textContent = `✓ 已連結 GitHub 私密雲端同步（上次同步：${dt}）`;
+      statusMsg.textContent = `已連結 GitHub 私密雲端同步（上次同步：${dt}）`;
       if (gistViewLink) {
         gistViewLink.href = `https://gist.github.com/${encodeURIComponent(syncCfg.gistId)}`;
         gistViewLink.hidden = false;
@@ -3665,12 +3871,12 @@ function setupSyncModal() {
     if (!token) {
       statusBanner?.classList.remove('is-connected');
       statusBanner?.classList.add('is-error');
-      statusMsg.textContent = '⚠️ 請先完成第 1 步取得 ghp_ 開頭的金鑰，並貼入第 2 步欄位中！';
+      statusMsg.textContent = '請先完成第 1 步取得 ghp_ 開頭的金鑰，並貼入第 2 步欄位中。';
       return;
     }
     if (syncNowBtn) {
       syncNowBtn.disabled = true;
-      syncNowBtn.textContent = '☁️ 正在連線至 GitHub 雲端同步…';
+      syncNowBtn.textContent = '正在連線至 GitHub 雲端同步…';
     }
     statusBanner?.classList.remove('is-error');
     statusMsg.textContent = '正在連線至 GitHub Gist 並智慧合併跨裝置紀錄…';
@@ -3682,21 +3888,22 @@ function setupSyncModal() {
       if (gistInput) gistInput.value = res.gistId;
       applyThemeMode();
       updateSyncStatusBadge();
+      updateCheckInHeaderBadge();
       updateNavBadges();
       renderMain();
       refreshModalFields();
       statusMsg.textContent = res.createdNew
-        ? '✓ 綁定成功！已自動在您的 GitHub 建立專屬私密雲端備份檔！'
-        : '✓ 雙向合併同步完成！手機、平板與電腦進度已保持最新一致。';
-      showToast('☁️ 雲端同步成功！');
+        ? '綁定成功：已自動在您的 GitHub 建立專屬私密雲端備份檔。'
+        : '雙向合併同步完成：手機、平板與電腦進度已保持最新一致。';
+      showToast('雲端同步成功');
     } catch (err) {
       statusBanner?.classList.remove('is-connected');
       statusBanner?.classList.add('is-error');
-      statusMsg.textContent = `✗ ${err.message}`;
+      statusMsg.textContent = `同步失敗：${err.message}`;
     } finally {
       if (syncNowBtn) {
         syncNowBtn.disabled = false;
-        syncNowBtn.textContent = '☁️ 立即啟用雙向雲端同步';
+        syncNowBtn.textContent = '立即啟用雙向雲端同步';
       }
     }
   };
@@ -3737,7 +3944,7 @@ function setupSyncModal() {
     const magicUrl = `${baseUrl}#pair=${code}`;
     try {
       await navigator.clipboard.writeText(magicUrl);
-      showToast('📲 已複製一鍵綁定連結！傳到手機點開即可自動完成同步綁定');
+      showToast('已複製一鍵綁定連結，傳至手機點開即可自動完成同步綁定');
     } catch {
       if (pairInput) {
         pairInput.value = magicUrl;
@@ -3755,7 +3962,7 @@ function setupSyncModal() {
     }
     try {
       await navigator.clipboard.writeText(code);
-      showToast('📋 已複製配對碼！在手機點開「雲端同步」貼入第 3 步即可');
+      showToast('已複製配對碼，在手機點開「雲端同步」貼入第 3 步即可');
     } catch {
       if (pairInput) {
         pairInput.value = code;
@@ -3796,7 +4003,7 @@ function setupSyncModal() {
 
   exportBtn?.addEventListener('click', () => {
     exportStateAsJson(state);
-    showToast('⬇ 已下載 JSON 備份檔！');
+    showToast('已下載 JSON 備份檔');
   });
 
   importInput?.addEventListener('change', (e) => {
@@ -3809,9 +4016,10 @@ function setupSyncModal() {
         state = mergeStates(state, imported);
         saveState(state);
         applyThemeMode();
+        updateCheckInHeaderBadge();
         updateNavBadges();
         renderMain();
-        showToast('✓ 備份檔匯入並智慧合併成功！');
+        showToast('備份檔匯入並智慧合併成功');
       } catch {
         showToast('匯入失敗：請選擇有效的 JSON 備份檔');
       }
@@ -3820,10 +4028,14 @@ function setupSyncModal() {
     reader.readAsText(file);
   });
 
-  // Handle #pair=... one-tap cross-device magic link automatically!
+  // Handle #pair=... one-tap cross-device magic link automatically
   if (window.location.hash && window.location.hash.startsWith('#pair=')) {
     const rawHash = window.location.hash;
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {
+      // Ignore sandbox history restrictions
+    }
     try {
       const parsed = parsePairingPayload(rawHash);
       if (parsed) {
@@ -3859,6 +4071,7 @@ function init() {
   document.querySelectorAll('[data-nav-route]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       if (btn.tagName === 'A') e.preventDefault();
+      ui.openMenuId = null;
       if (btn.dataset.navRoute === 'analytics') ui.aiDrillActive = false;
       navigate(btn.dataset.navRoute);
     });
@@ -3873,6 +4086,7 @@ function init() {
   for (const containerEl of delegatedContainers) {
     containerEl?.addEventListener('click', (e) => {
       if (containerEl.classList.contains('modal-backdrop') && e.target === containerEl) {
+        ui.openMenuId = null;
         containerEl.hidden = true;
         return;
       }
@@ -3881,9 +4095,34 @@ function init() {
     });
   }
 
+  // Close open bespoke .cmenu popover when clicking anywhere outside it
+  document.addEventListener('click', (e) => {
+    if (!ui.openMenuId) return;
+    if (e.target.closest('[data-cmenu-root]')) return;
+    const prevId = ui.openMenuId;
+    ui.openMenuId = null;
+    if (prevId === 'cw-pos' || prevId === 'cw-theme') {
+      syncCustomWordDraft();
+      renderCustomWordModalContent();
+    } else {
+      renderMain();
+    }
+  });
+
   // Keyboard shortcuts for Desktop & iPad external keyboard
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (ui.openMenuId) {
+        const prevId = ui.openMenuId;
+        ui.openMenuId = null;
+        if (prevId === 'cw-pos' || prevId === 'cw-theme') {
+          syncCustomWordDraft();
+          renderCustomWordModalContent();
+        } else {
+          renderMain();
+        }
+        return;
+      }
       for (const modalId of ['checkin-modal', 'custom-word-modal', 'sync-modal']) {
         const m = document.getElementById(modalId);
         if (m && !m.hidden) m.hidden = true;
@@ -3891,7 +4130,7 @@ function init() {
       return;
     }
 
-    if (e.target.matches('input, textarea, select')) return;
+    if (e.target.matches('input, textarea')) return;
 
     if (ui.route === 'vocab' && ui.vocabMode === 'srs') {
       if (e.code === 'Space' && !ui.cardFlipped) {

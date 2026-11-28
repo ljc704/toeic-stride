@@ -1776,8 +1776,8 @@ export const WORDBOOKS = [
   },
   {
     id: 'custom_saved',
-    title: '★ 我的自建與重點收藏冊',
-    subtitle: '您手動新增的專屬生字與標記星號的重點單字',
+    title: '我的自建與重點收藏冊',
+    subtitle: '您手動新增的專屬生字與重點收藏單字',
     badge: '個人專屬'
   }
 ];

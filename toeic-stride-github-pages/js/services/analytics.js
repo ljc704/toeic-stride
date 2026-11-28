@@ -1,6 +1,6 @@
 // AI Weakness Diagnostics, 7-Axis Capability Radar, Pace Analysis & Flagship SVG Charts
 
-import { estimateToeicScore, getTodayKey } from './storage.js';
+import { estimateToeicScore } from './storage.js';
 
 export function getTargetSecondsForQuestion(q) {
   if (!q) return 30;
@@ -18,50 +18,6 @@ export function getTargetSecondsForQuestion(q) {
     part7: 48
   };
   return partDefaults[q.part] || 30;
-}
-
-export function computeExamCountdown(examDateStr) {
-  if (!examDateStr) {
-    return {
-      hasDate: false,
-      daysLeft: null,
-      badge: '設定考試日',
-      detail: '設定正式考期，啟動每日倒數配速規劃'
-    };
-  }
-  const today = new Date(`${getTodayKey()}T00:00:00`);
-  const target = new Date(`${examDateStr}T00:00:00`);
-  if (Number.isNaN(target.getTime())) {
-    return {
-      hasDate: false,
-      daysLeft: null,
-      badge: '設定考試日',
-      detail: '設定正式考期，啟動每日倒數配速規劃'
-    };
-  }
-  const diffDays = Math.round((target.getTime() - today.getTime()) / (24 * 60 * 60 * 1000));
-  if (diffDays > 0) {
-    return {
-      hasDate: true,
-      daysLeft: diffDays,
-      badge: `D-${diffDays}`,
-      detail: diffDays <= 14 ? '考前黃金衝刺期 · 優先清零錯題與超時題' : `距離 ${examDateStr} 正式測驗還有 ${diffDays} 天`
-    };
-  }
-  if (diffDays === 0) {
-    return {
-      hasDate: true,
-      daysLeft: 0,
-      badge: 'D-Day',
-      detail: '今天就是正式考試日！穩住配速、發揮實力'
-    };
-  }
-  return {
-    hasDate: true,
-    daysLeft: diffDays,
-    badge: `已過 ${Math.abs(diffDays)} 天`,
-    detail: '點擊更新下一場多益報考日期'
-  };
 }
 
 export function computeFullDiagnostics(state, { vocabList, questionIndex }) {

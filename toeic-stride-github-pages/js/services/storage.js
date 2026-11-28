@@ -56,7 +56,6 @@ export function createDefaultState() {
       rate: 1.0,             // 0.85 | 1.0 | 1.15
       themeMode: 'light',    // 'light' | 'dark'
       targetScore: 860,      // 400..990
-      examDate: '',          // 'YYYY-MM-DD' or ''
       activeWordbook: 'all', // wordbook deck id
       dailyTargets: { ...DEFAULT_DAILY_TARGETS }
     },
@@ -112,10 +111,10 @@ export function loadState() {
       ...base.prefs,
       ...(parsed.prefs || {}),
       targetScore: sanitizeTargetScore(parsed.prefs?.targetScore),
-      examDate: typeof parsed.prefs?.examDate === 'string' ? parsed.prefs.examDate : '',
       activeWordbook: parsed.prefs?.activeWordbook || 'all',
       dailyTargets: sanitizeTargets(parsed.prefs?.dailyTargets)
     };
+    delete mergedPrefs.examDate;
     return {
       ...base,
       ...parsed,
@@ -146,12 +145,9 @@ export function saveState(state) {
   }
 }
 
-export function updateGoalPrefs(state, { targetScore, examDate } = {}) {
+export function updateGoalPrefs(state, { targetScore } = {}) {
   if (targetScore !== undefined) {
     state.prefs.targetScore = sanitizeTargetScore(targetScore);
-  }
-  if (examDate !== undefined) {
-    state.prefs.examDate = String(examDate || '').trim();
   }
   saveState(state);
 }
@@ -514,11 +510,11 @@ export function getCheckInSummary(state) {
   const makeupCardsLeft = Math.max(0, earnedMakeups - usedMakeups);
 
   const milestones = [
-    { days: 3, title: '3 天熱身起步', icon: '🌱', unlocked: checkInStreak >= 3 || totalCheckIns >= 3 },
-    { days: 7, title: '7 天滿週學霸', icon: '🔥', unlocked: checkInStreak >= 7 || totalCheckIns >= 7 },
-    { days: 14, title: '14 天雙週鐵人', icon: '⚡', unlocked: checkInStreak >= 14 || totalCheckIns >= 14 },
-    { days: 21, title: '21 天習慣內化', icon: '💎', unlocked: checkInStreak >= 21 || totalCheckIns >= 21 },
-    { days: 30, title: '30 天金證傳奇', icon: '👑', unlocked: checkInStreak >= 30 || totalCheckIns >= 30 }
+    { days: 3, title: '3 天熱身起步', icon: '3D', unlocked: checkInStreak >= 3 || totalCheckIns >= 3 },
+    { days: 7, title: '7 天滿週學霸', icon: '7D', unlocked: checkInStreak >= 7 || totalCheckIns >= 7 },
+    { days: 14, title: '14 天雙週鐵人', icon: '14D', unlocked: checkInStreak >= 14 || totalCheckIns >= 14 },
+    { days: 21, title: '21 天習慣內化', icon: '21D', unlocked: checkInStreak >= 21 || totalCheckIns >= 21 },
+    { days: 30, title: '30 天金證傳奇', icon: '30D', unlocked: checkInStreak >= 30 || totalCheckIns >= 30 }
   ];
 
   return {
@@ -534,7 +530,7 @@ export function getCheckInSummary(state) {
 
 export function performDailyCheckIn(
   state,
-  { dateKey = getTodayKey(), mood = '🔥 狀態絕佳', note = '', isMakeup = false } = {}
+  { dateKey = getTodayKey(), mood = '專注高效', note = '', isMakeup = false } = {}
 ) {
   if (!state.checkIns) state.checkIns = {};
   const logEntry = normalizeDailyEntry(state.dailyLog?.[dateKey]);
@@ -542,7 +538,7 @@ export function performDailyCheckIn(
 
   state.checkIns[dateKey] = {
     checkedIn: true,
-    mood: String(mood || '🔥 狀態絕佳'),
+    mood: String(mood || '專注高效'),
     note: String(note || '').trim(),
     wordsSnap: logEntry.wordsReviewed,
     questionsSnap: logEntry.questionsAnswered,
