@@ -2964,30 +2964,119 @@ async function handleActionClick(btn) {
 // ==========================================================================
 // Cloud Sync & Backup Modal Wiring
 // ==========================================================================
+function parsePairingPayload(rawInput) {
+  let str = String(rawInput || '').trim();
+  if (!str) return null;
+  const hashIdx = str.indexOf('#pair=');
+  if (hashIdx !== -1) {
+    str = str.slice(hashIdx + 6).trim();
+  }
+  const decoded = JSON.parse(decodeURIComponent(escape(atob(str))));
+  if (decoded && decoded.t) {
+    return { token: String(decoded.t).trim(), gistId: String(decoded.g || '').trim() };
+  }
+  return null;
+}
+
 function setupSyncModal() {
   const modal = document.getElementById('sync-modal');
   const openBtn = document.getElementById('btn-open-sync');
   const closeBtn = document.getElementById('btn-close-sync');
+  const tabCloud = document.getElementById('tab-sync-cloud');
+  const tabFile = document.getElementById('tab-sync-file');
+  const paneCloud = document.getElementById('sync-pane-cloud');
+  const paneFile = document.getElementById('sync-pane-file');
   const tokenInput = document.getElementById('sync-token-input');
+  const toggleVisBtn = document.getElementById('btn-toggle-token-vis');
   const gistInput = document.getElementById('sync-gist-input');
   const pairInput = document.getElementById('sync-pair-code-input');
   const syncNowBtn = document.getElementById('btn-sync-now');
+  const copyMagicBtn = document.getElementById('btn-copy-magic-link');
   const copyPairBtn = document.getElementById('btn-copy-pair');
   const applyPairBtn = document.getElementById('btn-apply-pair');
   const disconnectBtn = document.getElementById('btn-disconnect-sync');
   const exportBtn = document.getElementById('btn-export-json');
   const importInput = document.getElementById('input-import-json');
+  const statusBanner = document.getElementById('sync-status-banner');
   const statusMsg = document.getElementById('sync-modal-status');
+  const gistViewLink = document.getElementById('sync-gist-view-link');
+
+  const switchModalTab = (mode) => {
+    const isCloud = mode === 'cloud';
+    tabCloud?.classList.toggle('active', isCloud);
+    tabFile?.classList.toggle('active', !isCloud);
+    if (paneCloud) paneCloud.hidden = !isCloud;
+    if (paneFile) paneFile.hidden = isCloud;
+  };
+
+  tabCloud?.addEventListener('click', () => switchModalTab('cloud'));
+  tabFile?.addEventListener('click', () => switchModalTab('file'));
+
+  toggleVisBtn?.addEventListener('click', () => {
+    if (!tokenInput) return;
+    const nextType = tokenInput.type === 'password' ? 'text' : 'password';
+    tokenInput.type = nextType;
+    toggleVisBtn.textContent = nextType === 'password' ? '顯示' : '隱藏';
+  });
 
   const refreshModalFields = () => {
     syncCfg = loadSyncConfig();
-    tokenInput.value = syncCfg.token || '';
-    gistInput.value = syncCfg.gistId || '';
-    if (syncCfg.lastSyncAt) {
-      const dt = new Date(syncCfg.lastSyncAt).toLocaleString('zh-TW');
-      statusMsg.textContent = `上次成功雲端同步時間：${dt}`;
+    if (tokenInput) tokenInput.value = syncCfg.token || '';
+    if (gistInput) gistInput.value = syncCfg.gistId || '';
+    statusBanner?.classList.remove('is-error');
+
+    if (syncCfg.token && syncCfg.gistId) {
+      statusBanner?.classList.add('is-connected');
+      const dt = syncCfg.lastSyncAt ? new Date(syncCfg.lastSyncAt).toLocaleString('zh-TW') : '剛剛';
+      statusMsg.textContent = `✓ 已連結 GitHub 私密雲端同步（上次同步：${dt}）`;
+      if (gistViewLink) {
+        gistViewLink.href = `https://gist.github.com/${encodeURIComponent(syncCfg.gistId)}`;
+        gistViewLink.hidden = false;
+      }
     } else {
-      statusMsg.textContent = '尚未連結雲端 Gist（本機自動儲存已隨時啟用）。';
+      statusBanner?.classList.remove('is-connected');
+      statusMsg.textContent = '尚未連結雲端（目前學習進度皆已自動儲存在此瀏覽器本機）';
+      if (gistViewLink) gistViewLink.hidden = true;
+    }
+  };
+
+  const runSyncFlow = async (token, gistId) => {
+    if (!token) {
+      statusBanner?.classList.remove('is-connected');
+      statusBanner?.classList.add('is-error');
+      statusMsg.textContent = '⚠️ 請先完成第 1 步取得 ghp_ 開頭的金鑰，並貼入第 2 步欄位中！';
+      return;
+    }
+    if (syncNowBtn) {
+      syncNowBtn.disabled = true;
+      syncNowBtn.textContent = '☁️ 正在連線至 GitHub 雲端同步…';
+    }
+    statusBanner?.classList.remove('is-error');
+    statusMsg.textContent = '正在連線至 GitHub Gist 並智慧合併跨裝置紀錄…';
+
+    try {
+      const res = await syncWithCloud(state, { ...syncCfg, token, gistId });
+      state = res.state;
+      syncCfg = loadSyncConfig();
+      if (gistInput) gistInput.value = res.gistId;
+      applyThemeMode();
+      updateSyncStatusBadge();
+      updateNavBadges();
+      renderMain();
+      refreshModalFields();
+      statusMsg.textContent = res.createdNew
+        ? '✓ 綁定成功！已自動在您的 GitHub 建立專屬私密雲端備份檔！'
+        : '✓ 雙向合併同步完成！手機、平板與電腦進度已保持最新一致。';
+      showToast('☁️ 雲端同步成功！');
+    } catch (err) {
+      statusBanner?.classList.remove('is-connected');
+      statusBanner?.classList.add('is-error');
+      statusMsg.textContent = `✗ ${err.message}`;
+    } finally {
+      if (syncNowBtn) {
+        syncNowBtn.disabled = false;
+        syncNowBtn.textContent = '☁️ 立即啟用雙向雲端同步';
+      }
     }
   };
 
@@ -3004,66 +3093,72 @@ function setupSyncModal() {
     if (e.target === modal) modal.hidden = true;
   });
 
-  syncNowBtn?.addEventListener('click', async () => {
-    const token = tokenInput.value.trim();
-    const gistId = gistInput.value.trim();
-    if (!token) {
-      statusMsg.textContent = '⚠️ 請先貼上您的 GitHub Personal Access Token（勾選 gist 權限）。';
+  syncNowBtn?.addEventListener('click', () => {
+    const token = tokenInput?.value.trim() || '';
+    const gistId = gistInput?.value.trim() || '';
+    runSyncFlow(token, gistId);
+  });
+
+  const buildEncodedPair = () => {
+    const token = tokenInput?.value.trim() || syncCfg.token || '';
+    const gistId = gistInput?.value.trim() || syncCfg.gistId || '';
+    if (!token) return null;
+    return btoa(unescape(encodeURIComponent(JSON.stringify({ t: token, g: gistId }))));
+  };
+
+  copyMagicBtn?.addEventListener('click', async () => {
+    const code = buildEncodedPair();
+    if (!code) {
+      showToast('請先完成第 2 步啟用雲端同步後，再複製手機一鍵綁定連結');
       return;
     }
-    syncNowBtn.disabled = true;
-    syncNowBtn.textContent = '同步處理中…';
-    statusMsg.textContent = '正在連線至 GitHub Gist 並智慧合併跨裝置紀錄…';
-
+    const baseUrl = `${window.location.origin}${window.location.pathname}`;
+    const magicUrl = `${baseUrl}#pair=${code}`;
     try {
-      const res = await syncWithCloud(state, { ...syncCfg, token, gistId });
-      state = res.state;
-      syncCfg = loadSyncConfig();
-      gistInput.value = res.gistId;
-      applyThemeMode();
-      updateSyncStatusBadge();
-      updateNavBadges();
-      renderMain();
-      statusMsg.textContent = res.createdNew
-        ? `✓ 已自動建立專屬私密雲端同步檔 (Gist ID: ${res.gistId})！`
-        : '✓ 雙向合併同步完成！手機、平板與電腦進度已保持一致。';
-      showToast('雲端同步完成！');
-    } catch (err) {
-      statusMsg.textContent = `✗ ${err.message}`;
-    } finally {
-      syncNowBtn.disabled = false;
-      syncNowBtn.textContent = '立即雙向雲端同步';
+      await navigator.clipboard.writeText(magicUrl);
+      showToast('📲 已複製一鍵綁定連結！傳到手機點開即可自動完成同步綁定');
+    } catch {
+      if (pairInput) {
+        pairInput.value = magicUrl;
+        pairInput.select();
+      }
+      showToast('連結已產生於下方輸入框，請手動複製傳至手機');
     }
   });
 
   copyPairBtn?.addEventListener('click', async () => {
-    const token = tokenInput.value.trim();
-    const gistId = gistInput.value.trim();
-    if (!token) {
-      showToast('請先設定並同步一次後再複製配對碼');
+    const code = buildEncodedPair();
+    if (!code) {
+      showToast('請先完成第 2 步啟用雲端同步後，再複製配對碼');
       return;
     }
-    const code = btoa(unescape(encodeURIComponent(JSON.stringify({ t: token, g: gistId }))));
     try {
       await navigator.clipboard.writeText(code);
-      showToast('已複製跨裝置配對碼！請在手機或平板貼上即可連結');
+      showToast('📋 已複製配對碼！在手機點開「雲端同步」貼入第 3 步即可');
     } catch {
-      pairInput.value = code;
-      pairInput.select();
+      if (pairInput) {
+        pairInput.value = code;
+        pairInput.select();
+      }
       showToast('配對碼已產生於輸入框，請手動複製');
     }
   });
 
   applyPairBtn?.addEventListener('click', () => {
-    const raw = pairInput.value.trim();
-    if (!raw) return;
+    const raw = pairInput?.value.trim() || '';
+    if (!raw) {
+      showToast('請先在左側欄位貼上配對碼');
+      return;
+    }
     try {
-      const decoded = JSON.parse(decodeURIComponent(escape(atob(raw))));
-      if (decoded.t) {
-        tokenInput.value = decoded.t;
-        gistInput.value = decoded.g || '';
-        pairInput.value = '';
-        showToast('配對碼解析成功！請點擊「立即雙向雲端同步」載入進度');
+      const parsed = parsePairingPayload(raw);
+      if (parsed) {
+        if (tokenInput) tokenInput.value = parsed.token;
+        if (gistInput) gistInput.value = parsed.gistId;
+        if (pairInput) pairInput.value = '';
+        runSyncFlow(parsed.token, parsed.gistId);
+      } else {
+        showToast('配對碼格式無效，請確認是否完整複製');
       }
     } catch {
       showToast('配對碼格式無效，請確認是否完整複製');
@@ -3075,12 +3170,12 @@ function setupSyncModal() {
     syncCfg = loadSyncConfig();
     refreshModalFields();
     updateSyncStatusBadge();
-    showToast('已清除本機上的雲端連結憑證');
+    showToast('已清除此裝置上的雲端連結憑證（本機學習紀錄仍完整保留）');
   });
 
   exportBtn?.addEventListener('click', () => {
     exportStateAsJson(state);
-    showToast('已下載本機備份檔 (.json)');
+    showToast('⬇ 已下載 JSON 備份檔！');
   });
 
   importInput?.addEventListener('change', (e) => {
@@ -3095,7 +3190,7 @@ function setupSyncModal() {
         applyThemeMode();
         updateNavBadges();
         renderMain();
-        showToast('備份檔匯入並智慧合併成功！');
+        showToast('✓ 備份檔匯入並智慧合併成功！');
       } catch {
         showToast('匯入失敗：請選擇有效的 JSON 備份檔');
       }
@@ -3103,6 +3198,22 @@ function setupSyncModal() {
     };
     reader.readAsText(file);
   });
+
+  // Handle #pair=... one-tap cross-device magic link automatically!
+  if (window.location.hash && window.location.hash.startsWith('#pair=')) {
+    const rawHash = window.location.hash;
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    try {
+      const parsed = parsePairingPayload(rawHash);
+      if (parsed) {
+        if (tokenInput) tokenInput.value = parsed.token;
+        if (gistInput) gistInput.value = parsed.gistId;
+        runSyncFlow(parsed.token, parsed.gistId);
+      }
+    } catch {
+      showToast('一鍵綁定連結解析失敗，請重新複製連結');
+    }
+  }
 }
 
 // ==========================================================================

@@ -2257,6 +2257,123 @@ textarea:focus-visible {
   padding-left: 1.2rem;
 }
 
+.sync-wizard-panel {
+  max-width: 580px;
+}
+
+.sync-status-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 0.9rem;
+  font-size: 0.81rem;
+}
+
+.sync-status-banner.is-connected {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.sync-status-banner.is-error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.sync-status-main {
+  font-weight: 600;
+}
+
+.sync-gist-link {
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: inherit;
+  text-decoration: underline;
+}
+
+.wizard-step-box {
+  background: var(--bg-paper-doc);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 0.95rem 1.05rem;
+  margin-bottom: 0.8rem;
+}
+
+.wizard-step-head {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.92rem;
+  margin-bottom: 0.35rem;
+}
+
+.wizard-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--brand-navy);
+  color: var(--brand-on-navy);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.wizard-desc {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.wizard-checklist {
+  margin: 0 0 0.55rem;
+  padding-left: 0;
+  list-style: none;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+
+.wizard-checklist code,
+.wizard-desc code {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  padding: 0.08rem 0.35rem;
+  border-radius: 4px;
+  background: var(--brand-navy-soft);
+  color: var(--brand-navy);
+  font-weight: 700;
+}
+
+.sync-manual-hint {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-radius: var(--radius-xs);
+  padding: 0.45rem 0.68rem;
+}
+
+.sync-manual-hint summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.sync-manual-hint p {
+  margin: 0.4rem 0 0;
+  line-height: 1.55;
+}
+
 .toast-container {
   position: fixed;
   bottom: calc(var(--mobile-nav-height) + 1rem);

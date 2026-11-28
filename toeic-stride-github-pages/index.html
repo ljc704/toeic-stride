@@ -123,57 +123,129 @@
     </button>
   </nav>
 
-  <!-- Cross-Device GitHub Gist Sync & Backup Modal -->
+  <!-- Cross-Device GitHub Gist Sync & Backup Modal (Foolproof Step-by-Step Guide) -->
   <div id="sync-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sync-modal-title" hidden>
-    <div class="modal-panel">
+    <div class="modal-panel sync-wizard-panel">
       <div class="modal-header">
-        <h2 id="sync-modal-title" class="modal-title">跨裝置雲端同步（手機・平板・電腦）</h2>
+        <div>
+          <h2 id="sync-modal-title" class="modal-title">☁️ 雲端同步與進度備份指南</h2>
+          <p style="margin:0.18rem 0 0; font-size:0.8rem; color:var(--text-secondary);">支援「GitHub 私密雲端自動同步」與「免帳號檔案備份」兩種方式</p>
+        </div>
         <button id="btn-close-sync" class="btn btn-ghost btn-sm" aria-label="關閉視窗">✕ 關閉</button>
       </div>
 
-      <div class="help-steps">
-        <strong>如何設定免費且私密的 GitHub 雲端同步？</strong>
-        <ol>
-          <li>前往 GitHub Settings → Developer settings → Personal access tokens (Classic) 建立一組勾選 <code>gist</code> 權限的 Token。</li>
-          <li>在第一台裝置貼上 Token 並點擊「<strong>立即雙向雲端同步</strong>」，系統會自動建立私密同步檔並搜尋現有紀錄。</li>
-          <li>在手機或平板上點擊「複製配對碼」貼入下方，即可一秒完成綁定，離線練習後也會智慧合併進度！</li>
-        </ol>
+      <!-- Live Sync Status Banner -->
+      <div id="sync-status-banner" class="sync-status-banner">
+        <div id="sync-modal-status" class="sync-status-main">尚未連結雲端（目前進度皆已自動儲存在此瀏覽器本機）</div>
+        <a id="sync-gist-view-link" href="#" target="_blank" rel="noopener noreferrer" class="sync-gist-link" hidden>查看我的私密雲端備份檔 ↗</a>
       </div>
 
-      <div class="form-field">
-        <label for="sync-token-input">GitHub Personal Access Token（僅儲存在您的瀏覽器本機）</label>
-        <input id="sync-token-input" type="password" class="text-input" placeholder="ghp_xxxxxxxxxxxxxxxxxxxx" autocomplete="off" />
+      <!-- Mode Switcher Tabs inside Modal -->
+      <div class="segmented-tabs" style="width:100%; display:grid; grid-template-columns:1fr 1fr; margin-bottom:1rem;" role="tablist">
+        <button id="tab-sync-cloud" class="seg-btn active" type="button">☁️ 自動雲端同步（推薦）</button>
+        <button id="tab-sync-file" class="seg-btn" type="button">💾 免金鑰・檔案下載備份</button>
       </div>
 
-      <div class="form-field">
-        <label for="sync-gist-input">雲端 Gist ID（選填，留空會自動尋找或新建私密同步檔）</label>
-        <input id="sync-gist-input" type="text" class="text-input" placeholder="留空即可自動偵測您的 toeic-stride-sync.json" />
-      </div>
+      <!-- PANEL 1: GitHub Gist Automatic Cloud Sync -->
+      <div id="sync-pane-cloud">
+        <!-- Step 1 -->
+        <div class="wizard-step-box">
+          <div class="wizard-step-head">
+            <span class="wizard-num">1</span>
+            <strong>一鍵前往 GitHub 產生免費私密金鑰（只需設定一次）</strong>
+          </div>
+          <p class="wizard-desc">
+            點擊下方按鈕會直接打開 GitHub 金鑰建立畫面，並<strong>自動幫您填好名稱與勾選 <code>gist</code> 權限</strong>（不用自己翻選單找）：
+          </p>
+          <a
+            href="https://github.com/settings/tokens/new?description=TOEIC-Stride-Cloud-Sync&scopes=gist"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-primary"
+            style="width:100%; text-decoration:none; margin:0.45rem 0 0.65rem;"
+          >
+            🔗 點此一鍵開啟 GitHub 建立金鑰（自動勾好 gist 權限）↗
+          </a>
+          <ul class="wizard-checklist">
+            <li>① 打開頁面後，將 <strong>Expiration（有效期限）</strong> 改選為 <code>No expiration</code>（永不過期）。</li>
+            <li>② 下方權限不用動（連結已自動幫您打勾 <code>gist</code>），直接滑到最底下點綠色按鈕 <strong>Generate token</strong>。</li>
+            <li>③ 複製畫面出現的 <code>ghp_...</code> 開頭字串，回到這裡貼入下方第 2 步！</li>
+          </ul>
+          <details class="sync-manual-hint">
+            <summary>💡 如果想手動從 GitHub 首頁找在哪裡？（點此展開路徑）</summary>
+            <p>
+              ⚠️ <strong>注意：不是點專案儲存庫上方的 Settings！</strong><br>
+              請點 GitHub 網頁<strong>最右上角的「個人頭像」</strong> → 選單偏下方的 <strong>Settings</strong> → 左側選單拉到最底端點 <strong>Developer settings</strong> → <strong>Personal access tokens</strong> → <strong>Tokens (classic)</strong> → <strong>Generate new token (classic)</strong> → 勾選 <strong><code>gist</code></strong> 即可。
+            </p>
+          </details>
+        </div>
 
-      <p id="sync-modal-status" style="font-size:0.82rem; color:var(--brand-navy); margin:0.5rem 0 0.9rem;"></p>
+        <!-- Step 2 -->
+        <div class="wizard-step-box">
+          <div class="wizard-step-head">
+            <span class="wizard-num">2</span>
+            <strong>貼上金鑰並啟動雙向同步</strong>
+          </div>
+          <div class="form-field" style="margin:0.45rem 0 0.65rem;">
+            <div style="display:flex; gap:0.45rem;">
+              <input id="sync-token-input" type="password" class="text-input" placeholder="在此貼上 ghp_xxxxxxxxxxxxxxxxxxxx" autocomplete="off" />
+              <button id="btn-toggle-token-vis" type="button" class="btn btn-secondary btn-sm" style="flex-shrink:0;">顯示</button>
+            </div>
+            <span style="display:block; font-size:0.74rem; color:var(--text-muted); margin-top:0.28rem;">
+              🔒 金鑰僅保存在您自己的裝置瀏覽器內，同步檔案會以<strong>私密（Secret Gist）</strong>儲存於您個人 GitHub 帳號。
+            </span>
+          </div>
 
-      <div style="display:flex; gap:0.55rem; flex-wrap:wrap; margin-bottom:1.1rem;">
-        <button id="btn-sync-now" class="btn btn-primary">立即雙向雲端同步</button>
-        <button id="btn-copy-pair" class="btn btn-secondary">複製跨裝置配對碼</button>
-        <button id="btn-disconnect-sync" class="btn btn-ghost btn-sm">清除本機連結</button>
-      </div>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <button id="btn-sync-now" type="button" class="btn btn-primary" style="flex:1;">☁️ 立即啟用雙向雲端同步</button>
+            <button id="btn-disconnect-sync" type="button" class="btn btn-ghost btn-sm">清除連結</button>
+          </div>
 
-      <div class="form-field" style="border-top:1px solid var(--border-subtle); padding-top:0.9rem;">
-        <label for="sync-pair-code-input">在新手機／平板快速貼上配對碼：</label>
-        <div style="display:flex; gap:0.5rem;">
-          <input id="sync-pair-code-input" type="text" class="text-input" placeholder="貼上從電腦複製的配對碼…" />
-          <button id="btn-apply-pair" class="btn btn-secondary">套用配對碼</button>
+          <details class="sync-manual-hint" style="margin-top:0.55rem;">
+            <summary>進階選項：手動指定雲端 Gist ID（一般留空即可自動偵測）</summary>
+            <div style="margin-top:0.45rem;">
+              <input id="sync-gist-input" type="text" class="text-input" placeholder="留空即可自動尋找或建立您的 toeic-stride-sync.json" />
+            </div>
+          </details>
+        </div>
+
+        <!-- Step 3: Cross-device Pairing -->
+        <div class="wizard-step-box" style="margin-bottom:0;">
+          <div class="wizard-step-head">
+            <span class="wizard-num">3</span>
+            <strong>把進度同步到手機或平板（一秒綁定免重設）</strong>
+          </div>
+          <p class="wizard-desc">
+            第一台裝置同步成功後，可複製「<strong>一鍵綁定連結</strong>」傳到自己 LINE Keep，在手機點開連結即自動完成綁定；或貼上配對碼：
+          </p>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin:0.5rem 0 0.65rem;">
+            <button id="btn-copy-magic-link" type="button" class="btn btn-secondary btn-sm">📲 複製手機一鍵綁定連結</button>
+            <button id="btn-copy-pair" type="button" class="btn btn-secondary btn-sm">📋 複製純文字配對碼</button>
+          </div>
+          <div style="display:flex; gap:0.45rem;">
+            <input id="sync-pair-code-input" type="text" class="text-input" placeholder="若在手機主畫面 App 內，可貼上配對碼…" />
+            <button id="btn-apply-pair" type="button" class="btn btn-primary btn-sm" style="flex-shrink:0;">套用並同步</button>
+          </div>
         </div>
       </div>
 
-      <div style="border-top:1px solid var(--border-subtle); padding-top:0.9rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
-        <span style="font-size:0.82rem; font-weight:600; color:var(--text-secondary);">本機檔案手動備份：</span>
-        <div style="display:flex; gap:0.5rem;">
-          <button id="btn-export-json" class="btn btn-secondary btn-sm">下載 JSON 備份檔</button>
-          <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
-            匯入 JSON 備份檔
-            <input id="input-import-json" type="file" accept="application/json,.json" hidden />
-          </label>
+      <!-- PANEL 2: Zero-Account Local JSON Backup -->
+      <div id="sync-pane-file" hidden>
+        <div class="wizard-step-box" style="margin-bottom:0;">
+          <div class="wizard-step-head">
+            <span class="wizard-num">💾</span>
+            <strong>免申請 GitHub 金鑰：直接下載／匯入備份檔</strong>
+          </div>
+          <p class="wizard-desc" style="margin-bottom:0.85rem;">
+            不想申請金鑰也沒問題！點擊「下載 JSON 備份檔」即可將所有單字 SRS 排程、錯題本、每日目標與預測分數打包存檔（可傳至 LINE Keep、iCloud 或 Google 雲端硬碟）。換電腦或手機時點擊「匯入備份檔」，系統會自動智慧合併進度、絕不覆蓋新紀錄！
+          </p>
+          <div style="display:flex; gap:0.65rem; flex-wrap:wrap;">
+            <button id="btn-export-json" type="button" class="btn btn-primary">⬇ 下載 JSON 備份檔</button>
+            <label class="btn btn-secondary" style="cursor:pointer;">
+              ⬆ 選擇檔案匯入備份 (.json)
+              <input id="input-import-json" type="file" accept="application/json,.json" hidden />
+            </label>
+          </div>
         </div>
       </div>
     </div>
