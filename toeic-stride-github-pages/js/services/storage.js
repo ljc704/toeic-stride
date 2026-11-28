@@ -49,7 +49,7 @@ export function getTodayProgress(state) {
 
 export function createDefaultState() {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     updatedAt: Date.now(),
     prefs: {
       level: 'all',          // 'all' | 'foundation' | 'gold'
@@ -57,11 +57,13 @@ export function createDefaultState() {
       accent: 'auto',        // 'auto' | 'en-US' | 'en-GB' | 'en-AU'
       rate: 1.0,             // 0.85 | 1.0 | 1.15
       themeMode: 'light',    // 'light' | 'dark'
+      targetScore: 860,      // 400..990
+      examDate: '',          // 'YYYY-MM-DD' or ''
       dailyTargets: { ...DEFAULT_DAILY_TARGETS }
     },
     // wordId -> { reps, interval, ease, dueAt, lastRating, reviews, updatedAt }
     srs: {},
-    // questionId -> { correct, attempts, correctCount, lastChoice, lastTimeSec, updatedAt }
+    // questionId -> { correct, attempts, correctCount, lastChoice, lastTimeSec, targetSec, overPace, overPaceCount, bestTimeSec, updatedAt }
     questionStats: {},
     // questionId -> { wrongCount, lastChoice, resolved, addedAt, updatedAt }
     mistakes: {},
@@ -71,7 +73,9 @@ export function createDefaultState() {
     // itemId -> { text, updatedAt }
     notes: {},
     // 'YYYY-MM-DD' -> { wordsReviewed, questionsAnswered, listeningAnswered, readingAnswered, mistakesResolved }
-    dailyLog: {}
+    dailyLog: {},
+    // 'YYYY-MM-DD' -> { score, lc, rc, updatedAt }
+    scoreHistory: {}
   };
 }
 
@@ -89,6 +93,12 @@ function sanitizeTargets(rawTargets) {
   return out;
 }
 
+function sanitizeTargetScore(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return 860;
+  return Math.max(400, Math.min(990, Math.round(n / 5) * 5));
+}
+
 export function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -98,6 +108,8 @@ export function loadState() {
     const mergedPrefs = {
       ...base.prefs,
       ...(parsed.prefs || {}),
+      targetScore: sanitizeTargetScore(parsed.prefs?.targetScore),
+      examDate: typeof parsed.prefs?.examDate === 'string' ? parsed.prefs.examDate : '',
       dailyTargets: sanitizeTargets(parsed.prefs?.dailyTargets)
     };
     return {
@@ -110,7 +122,8 @@ export function loadState() {
       savedWords: parsed.savedWords || {},
       savedQuestions: parsed.savedQuestions || {},
       notes: parsed.notes || {},
-      dailyLog: parsed.dailyLog || {}
+      dailyLog: parsed.dailyLog || {},
+      scoreHistory: parsed.scoreHistory || {}
     };
   } catch (err) {
     console.warn('Failed to parse local state, using defaults:', err);
@@ -125,6 +138,16 @@ export function saveState(state) {
   } catch (err) {
     console.error('Failed to save state:', err);
   }
+}
+
+export function updateGoalPrefs(state, { targetScore, examDate } = {}) {
+  if (targetScore !== undefined) {
+    state.prefs.targetScore = sanitizeTargetScore(targetScore);
+  }
+  if (examDate !== undefined) {
+    state.prefs.examDate = String(examDate || '').trim();
+  }
+  saveState(state);
 }
 
 export function updateDailyTarget(state, stepKey, value) {
@@ -158,6 +181,18 @@ export function logDailyActivity(
   cur.readingAnswered += reading;
   cur.mistakesResolved += mistakesResolved;
   state.dailyLog[key] = cur;
+}
+
+export function snapshotDailyScore(state) {
+  const est = estimateToeicScore(state);
+  if (!est.score) return;
+  if (!state.scoreHistory) state.scoreHistory = {};
+  state.scoreHistory[getTodayKey()] = {
+    score: est.score,
+    lc: est.lc,
+    rc: est.rc,
+    updatedAt: Date.now()
+  };
 }
 
 /**
@@ -213,6 +248,7 @@ export function reviewVocabCard(state, wordId, rating) {
   };
 
   logDailyActivity(state, { words: 1 });
+  snapshotDailyScore(state);
   saveState(state);
   return state.srs[wordId];
 }
@@ -226,12 +262,20 @@ export function recordQuestionAttempt(
   meta = {}
 ) {
   const now = Date.now();
+  const cleanSec = Math.max(1, Math.round(Number(elapsedSec) || 1));
+  const targetSec = Number(meta.targetSec) || (String(questionId).startsWith('l-') ? 20 : 30);
+  const isOverPace = cleanSec > targetSec;
+
   const prev = state.questionStats[questionId] || {
     correct: false,
     attempts: 0,
     correctCount: 0,
     lastChoice: -1,
     lastTimeSec: 0,
+    targetSec,
+    overPace: false,
+    overPaceCount: 0,
+    bestTimeSec: 0,
     updatedAt: 0
   };
 
@@ -242,7 +286,13 @@ export function recordQuestionAttempt(
     attempts: prev.attempts + 1,
     correctCount: prev.correctCount + (isCorrect ? 1 : 0),
     lastChoice: selectedIndex,
-    lastTimeSec: elapsedSec,
+    lastTimeSec: cleanSec,
+    targetSec,
+    overPace: isOverPace,
+    overPaceCount: (prev.overPaceCount || 0) + (isOverPace ? 1 : 0),
+    bestTimeSec: isCorrect
+      ? (prev.bestTimeSec > 0 ? Math.min(prev.bestTimeSec, cleanSec) : cleanSec)
+      : (prev.bestTimeSec || 0),
     updatedAt: now
   };
 
@@ -277,6 +327,7 @@ export function recordQuestionAttempt(
     reading: !meta.isRetry && isReading ? 1 : 0,
     mistakesResolved: resolvedNow ? 1 : 0
   });
+  snapshotDailyScore(state);
   saveState(state);
 }
 
@@ -337,28 +388,64 @@ export function calculateStreak(dailyLog) {
 }
 
 export function estimateToeicScore(state) {
-  const entries = Object.values(state.questionStats);
-  const srsEntries = Object.values(state.srs);
-  if (entries.length === 0 && srsEntries.length === 0) {
-    return { score: null, label: '尚未測驗', detail: '完成幾題練習後即可估算區間' };
+  const statPairs = Object.entries(state.questionStats || {});
+  const srsEntries = Object.values(state.srs || {});
+  if (statPairs.length === 0 && srsEntries.length === 0) {
+    return {
+      score: null,
+      lc: null,
+      rc: null,
+      label: '尚未測驗',
+      detail: '完成幾題單字或刷題後立即啟動 AI 落點預測',
+      accuracy: null
+    };
   }
-  const totalQ = entries.length;
-  const correctQ = entries.filter((e) => e.correct).length;
-  const acc = totalQ > 0 ? correctQ / totalQ : 0.65;
-  const masteredWords = srsEntries.filter((w) => w.interval >= 3).length;
-  const vocabBonus = Math.min(90, masteredWords * 2);
-  const raw = Math.round((350 + acc * 550 + vocabBonus) / 5) * 5;
-  const clamped = Math.max(400, Math.min(990, raw));
 
-  let badge = '穩健累積中';
+  const lStats = statPairs.filter(([id]) => id.startsWith('l-')).map(([, v]) => v);
+  const rStats = statPairs.filter(([id]) => id.startsWith('r-')).map(([, v]) => v);
+  const allStats = statPairs.map(([, v]) => v);
+
+  const totalQ = allStats.length;
+  const correctQ = allStats.filter((e) => e.correct).length;
+  const overallAcc = totalQ > 0 ? correctQ / totalQ : 0.64;
+
+  const lAcc = lStats.length > 0
+    ? lStats.filter((e) => e.correct).length / lStats.length
+    : overallAcc;
+  const rAcc = rStats.length > 0
+    ? rStats.filter((e) => e.correct).length / rStats.length
+    : overallAcc;
+
+  const masteredWords = srsEntries.filter((w) => w.interval >= 3).length;
+  const reviewedWords = srsEntries.length;
+  const vocabBonusHalf = Math.min(45, masteredWords * 1.2 + reviewedWords * 0.35);
+
+  // Pace bonus/penalty for RC (max +-15 pts)
+  const rWithTime = rStats.filter((e) => e.lastTimeSec > 0 && e.targetSec > 0);
+  let paceAdjust = 0;
+  if (rWithTime.length >= 2) {
+    const onPaceRatio = rWithTime.filter((e) => !e.overPace).length / rWithTime.length;
+    paceAdjust = (onPaceRatio - 0.5) * 20;
+  }
+
+  const rawLc = Math.round((185 + lAcc * 265 + vocabBonusHalf) / 5) * 5;
+  const rawRc = Math.round((165 + rAcc * 280 + vocabBonusHalf + paceAdjust) / 5) * 5;
+
+  const lc = Math.max(200, Math.min(495, rawLc));
+  const rc = Math.max(200, Math.min(495, rawRc));
+  const clamped = Math.max(400, Math.min(990, lc + rc));
+
+  let badge = '基礎累積區間';
   if (clamped >= 860) badge = '金色證書區間';
   else if (clamped >= 730) badge = '藍色證書區間';
   else if (clamped >= 550) badge = '綠色證書區間';
 
   return {
     score: clamped,
+    lc,
+    rc,
     label: badge,
-    accuracy: totalQ > 0 ? Math.round(acc * 100) : null
+    accuracy: totalQ > 0 ? Math.round(overallAcc * 100) : null
   };
 }
 
@@ -373,6 +460,7 @@ export function mergeStates(local, remote) {
     ? { ...base.prefs, ...local.prefs, ...remote.prefs }
     : { ...base.prefs, ...remote.prefs, ...local.prefs };
 
+  mergedPrefs.targetScore = sanitizeTargetScore(mergedPrefs.targetScore);
   mergedPrefs.dailyTargets = sanitizeTargets(
     remoteNewer
       ? { ...(local.prefs?.dailyTargets || {}), ...(remote.prefs?.dailyTargets || {}) }
@@ -389,11 +477,12 @@ export function mergeStates(local, remote) {
     savedWords: {},
     savedQuestions: {},
     notes: {},
-    dailyLog: {}
+    dailyLog: {},
+    scoreHistory: {}
   };
 
   // Merge keyed objects with .updatedAt
-  for (const field of ['srs', 'questionStats', 'mistakes', 'notes']) {
+  for (const field of ['srs', 'questionStats', 'mistakes', 'notes', 'scoreHistory']) {
     const a = local[field] || {};
     const b = remote[field] || {};
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]);

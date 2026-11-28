@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>TOEIC Stride 多益實戰研習室 — 單字 SRS・閱讀計時・多口音聽力・跨裝置同步</title>
-  <meta name="description" content="專為手機、平板與電腦設計的多益準備 PWA 應用程式：支援 SM-2 間隔重複單字記憶卡、Part 5–7 雙欄閱讀計時刷題、美英澳口音聽力模擬、錯題自動收錄與 GitHub Gist 雲端同步。" />
-  <meta name="theme-color" content="#1b3b6f" />
+  <title>TOEIC Stride PRO — AI 弱點雷達・單句精聽跟讀・限時快刷單字・多益實戰旗艦室</title>
+  <meta name="description" content="旗艦級多益實戰準備 App：內建 AI 弱點雷達與落點預測曲線、abceed 級單句無限循環精聽與口說跟讀評測、單字限時四選一快刷與聽音辨字、作答配速診斷與跨裝置同步。" />
+  <meta name="theme-color" content="#122444" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="多益研習室" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="TOEIC Stride" />
 
   <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
   <link rel="apple-touch-icon" href="./assets/icon.svg" />
@@ -17,30 +17,34 @@
   <!-- Google Fonts with fast preconnect & offline system font fallbacks -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&family=Plus+Jakarta+Sans:wght@500;600;700&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet" />
 
   <link rel="stylesheet" href="./css/styles.css" />
 </head>
 <body>
-  <!-- Sticky Top App Header -->
+  <!-- Sticky Glassmorphic App Header -->
   <header class="app-header">
     <div class="header-inner">
       <a href="#home" id="brand-home-link" class="brand" data-nav-route="home">
         <img src="./assets/icon.svg" alt="TOEIC Stride 圖示" class="brand-mark" />
         <div class="brand-text">
-          <span class="brand-title">TOEIC Stride</span>
-          <span class="brand-subtitle">多益實戰研習室 · 550–860+</span>
+          <div class="brand-title-row">
+            <span class="brand-title">TOEIC Stride</span>
+            <span class="pro-edition-chip">PRO</span>
+          </div>
+          <span class="brand-subtitle">AI 多益旗艦研習系統 · 全功能解鎖</span>
         </div>
       </a>
 
       <!-- Tablet Landscape & Desktop Navigation -->
       <nav class="desktop-nav" aria-label="主導覽列">
-        <button id="desk-nav-home" class="nav-tab-btn active" data-nav-route="home">今日學習</button>
-        <button id="desk-nav-vocab" class="nav-tab-btn" data-nav-route="vocab">單字卡</button>
-        <button id="desk-nav-reading" class="nav-tab-btn" data-nav-route="reading">閱讀刷題</button>
-        <button id="desk-nav-listening" class="nav-tab-btn" data-nav-route="listening">聽力訓練</button>
+        <button id="desk-nav-home" class="nav-tab-btn active" data-nav-route="home">今日計畫</button>
+        <button id="desk-nav-vocab" class="nav-tab-btn" data-nav-route="vocab">單字特訓</button>
+        <button id="desk-nav-listening" class="nav-tab-btn" data-nav-route="listening">聽力精聽</button>
+        <button id="desk-nav-reading" class="nav-tab-btn" data-nav-route="reading">閱讀配速</button>
+        <button id="desk-nav-analytics" class="nav-tab-btn" data-nav-route="analytics">AI 診斷</button>
         <button id="desk-nav-notebook" class="nav-tab-btn" data-nav-route="notebook">
-          錯題與收藏
+          錯題收藏
           <span id="desk-mistake-badge" class="nav-badge" hidden>0</span>
         </button>
       </nav>
@@ -51,7 +55,7 @@
           <span id="sync-status-dot" class="sync-dot"></span>
           <span id="sync-status-text">雲端同步</span>
         </button>
-        <button id="btn-theme-toggle" class="icon-btn" aria-label="切換深淺色閱讀主題">深色護眼</button>
+        <button id="btn-theme-toggle" class="icon-btn" aria-label="切換深淺色閱讀主題">深色模式</button>
       </div>
     </div>
   </header>
@@ -60,12 +64,13 @@
   <section class="filter-bar" aria-label="題庫難度與商務主題篩選">
     <div class="filter-inner">
       <div class="filter-group">
-        <span class="filter-label">學習範圍篩選：</span>
+        <span class="filter-label">題庫篩選</span>
         <select id="global-level-filter" class="select-control" aria-label="選擇目標分數難度"></select>
         <select id="global-theme-filter" class="select-control" aria-label="選擇商務主題情境"></select>
       </div>
-      <div style="font-size:0.77rem; color:var(--text-muted);">
-        支援手機離線使用 · 平板雙欄閱讀 · 電腦快捷鍵操作
+      <div class="filter-pro-tags">
+        <span class="pro-feature-dot"></span>
+        <span>AI 弱點雷達 · 單句循環跟讀 · 配速診斷已啟用</span>
       </div>
     </div>
   </section>
@@ -83,17 +88,10 @@
     </button>
     <button id="mob-nav-vocab" class="mob-nav-item" data-nav-route="vocab">
       <svg class="mob-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <rect x="4" y="4" width="16" height="16" rx="2"/>
-        <path d="M8 9h8M8 13h6"/>
+        <rect x="4" y="4" width="16" height="16" rx="3"/>
+        <path d="M8 9h8M8 13h5"/>
       </svg>
-      <span>單字卡</span>
-    </button>
-    <button id="mob-nav-reading" class="mob-nav-item" data-nav-route="reading">
-      <svg class="mob-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
-        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
-      </svg>
-      <span>閱讀</span>
+      <span>單字</span>
     </button>
     <button id="mob-nav-listening" class="mob-nav-item" data-nav-route="listening">
       <svg class="mob-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -102,12 +100,26 @@
       </svg>
       <span>聽力</span>
     </button>
+    <button id="mob-nav-reading" class="mob-nav-item" data-nav-route="reading">
+      <svg class="mob-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+      </svg>
+      <span>閱讀</span>
+    </button>
+    <button id="mob-nav-analytics" class="mob-nav-item" data-nav-route="analytics">
+      <svg class="mob-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <polygon points="12 2 21 8.5 17.5 19.5 6.5 19.5 3 8.5 12 2"/>
+        <circle cx="12" cy="11.5" r="2"/>
+      </svg>
+      <span>AI診斷</span>
+    </button>
     <button id="mob-nav-notebook" class="mob-nav-item" data-nav-route="notebook">
       <span id="mob-mistake-badge" class="mob-badge" hidden>0</span>
       <svg class="mob-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
       </svg>
-      <span>錯題收藏</span>
+      <span>錯題</span>
     </button>
   </nav>
 
