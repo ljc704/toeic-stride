@@ -46,7 +46,9 @@ import {
   loopSingleLine,
   stopSpeech,
   startShadowingCapture,
-  stopShadowingCapture
+  stopShadowingCapture,
+  ACCENT_LABELS,
+  pickRandomToeicAccent
 } from './services/speech.js';
 import {
   getTargetSecondsForQuestion,
@@ -75,6 +77,57 @@ for (const set of LISTENING_SETS) {
 }
 
 const STATIC_VOCAB_MAP = new Map(VOCAB_LIST.map((v) => [v.id, v]));
+const RAW_LISTENING_BY_PART = {
+  part1: LISTENING_SETS.filter((x) => x.part === 'part1'),
+  part2: LISTENING_SETS.filter((x) => x.part === 'part2'),
+  part3: LISTENING_SETS.filter((x) => x.part === 'part3'),
+  part4: LISTENING_SETS.filter((x) => x.part === 'part4')
+};
+const RAW_READING_BY_PART = {
+  part5: PART5_QUESTIONS,
+  part6: PART6_PASSAGES,
+  part7: PART7_PASSAGES
+};
+
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function getItemAccent(itemKey, forceReroll = false) {
+  const k = String(itemKey || 'global');
+  if (forceReroll || !ui.rolledAccents[k]) {
+    ui.rolledAccents[k] = pickRandomToeicAccent();
+  }
+  return ui.rolledAccents[k];
+}
+
+function isBankItemAttempted(item) {
+  if (!item) return false;
+  if (item.questions) {
+    return item.questions.every((q) => Boolean(state.questionStats?.[q.id]));
+  }
+  return Boolean(state.questionStats?.[item.id]);
+}
+
+function ensureRandomNonRepeatingDeck(partKey, rawList, forceReshuffle = false) {
+  if (!forceReshuffle && ui.partDecks[partKey] && ui.partDecks[partKey].length === rawList.length) {
+    return ui.partDecks[partKey];
+  }
+  const unseen = [];
+  const seen = [];
+  for (const item of rawList) {
+    if (isBankItemAttempted(item)) seen.push(item);
+    else unseen.push(item);
+  }
+  const ordered = [...shuffleArray(unseen), ...shuffleArray(seen)];
+  ui.partDecks[partKey] = ordered;
+  return ordered;
+}
 
 // Application Runtime State
 let state = loadState();
@@ -105,11 +158,15 @@ const ui = {
   proError: '',
   proTriggerFeature: '',
 
+  // Random Non-Repeating Question Decks & Random 4-Country Accents
+  partDecks: {},
+  rolledAccents: {},
+
   // Initial Placement Diagnostic UI
   glossaryLimit: 48,
   glossarySig: '',
   placementOpen: false,
-  placement: { stage: 'intro', idx: 0, answers: {}, elapsed: {}, summary: null },
+  placement: { stage: 'intro', idx: 0, questionIds: [], answers: {}, elapsed: {}, summary: null },
 
   // Vocab Bank & Training UI ('books' | 'glossary' | 'srs' | 'speed' | 'audio')
   vocabMode: 'books',
@@ -152,7 +209,7 @@ const ui = {
   activeAudioLine: -1,
   loopingLineIdx: -1,
   loopCycle: 0,
-  showTranscript: false,
+  showTranscript: null,
   transcriptMask: 'none',       // 'none' | 'cloze' | 'blind'
   shadowingLineIdx: -1,
   isRecordingShadow: false,
@@ -543,6 +600,7 @@ function updateNavBadges() {
 
 export function navigate(route) {
   stopAllAudioAndRecorders();
+  ui.placementOpen = false;
   stopSpeedQuizTimer();
   ui.route = route;
   resetQuestionStopwatch();
@@ -1109,6 +1167,8 @@ function resetRuntimeSessionState() {
   ui.retryQueue = [];
   ui.retryCursor = 0;
   ui.shadowResults = {};
+  ui.partDecks = {};
+  ui.rolledAccents = {};
 }
 
 function proPillHtml() {
@@ -1213,23 +1273,75 @@ function renderProModalContent() {
       </div>
     ` : ''}
 
+    <div class="pro-compare-strip">
+      <div class="pro-compare-col">
+        <h3>免費標準版（免序號直接使用）</h3>
+        <ul>
+          <li>3,000 字多益單字庫與 SRS 間隔記憶卡</li>
+          <li>${QUESTION_INDEX.size} 題隨機不重複聽讀題庫（P1–P7）</li>
+          <li>10 題落點前測、隨機四國口音與每日打卡</li>
+        </ul>
+      </div>
+      <div class="pro-compare-col is-pro-col">
+        <h3>PRO 旗艦版（序號解鎖 6 大進階訓練）</h3>
+        <ul>
+          <li>七大題型弱點雷達、分數曲線與 AI 5 題特訓</li>
+          <li>單字 10 秒限時快刷、聽音拼寫與自訂生字匯入</li>
+          <li>單句無限循環精聽、挖空盲聽、口說跟讀與模考交卷</li>
+        </ul>
+      </div>
+    </div>
+
     <div class="pro-feature-grid">
-      <div class="pro-feature-item">
-        <strong>AI 弱點雷達與 5 題補強特訓</strong>
-        <span>七大題型能力雷達圖、分數成長曲線與一鍵智慧推題。</span>
-      </div>
-      <div class="pro-feature-item">
-        <strong>單字 10 秒快刷 ＆ 多口音聽音辨字</strong>
-        <span>限時反應訓練、聽音拼寫檢核與批次匯入自訂生字。</span>
-      </div>
-      <div class="pro-feature-item">
-        <strong>PRO 單句循環精聽 ＆ 口說跟讀評測</strong>
-        <span>關鍵字挖空、全盲聽遮罩、單句無限循環與麥克風發音比對。</span>
-      </div>
-      <div class="pro-feature-item">
-        <strong>整回計時模考 ＆ 超時拖慢題特訓</strong>
-        <span>模擬考統一交卷批改、超時題自動歸檔與限時提速重練。</span>
-      </div>
+      ${[
+        {
+          id: 'analytics',
+          title: '1. AI 七大能力雷達與成長曲線',
+          desc: '自動計算 P1–P7、字彙與作答配速七維度能力百分比，對比目標分數基準線並繪製成長曲線。',
+          loc: '位置：頂部「AI 診斷」分頁'
+        },
+        {
+          id: 'ai-drill',
+          title: '2. AI 智慧弱點補強特訓（5 題）',
+          desc: '優先從未熟錯題、超時題與最低分題型自動抽選 5 題高投報率特訓題組。',
+          loc: '位置：首頁橫幅 ／ AI 診斷頁'
+        },
+        {
+          id: 'vocab-speed',
+          title: '3. 單字 10 秒限時四選一快刷',
+          desc: '10 秒倒數反應訓練，4.2 秒內秒殺答對自動大幅提升 SRS 熟記度。',
+          loc: '位置：單字庫 → 限時快刷'
+        },
+        {
+          id: 'vocab-audio',
+          title: '4. 隨機口音聽音辨字・拼寫挑戰 ＆ 自建字庫',
+          desc: '支援純聽發音四選一、鍵盤拼寫檢核，以及單筆／批次貼上匯入專屬生字。',
+          loc: '位置：單字庫 → 聽音辨字 ／ 新增生字'
+        },
+        {
+          id: 'listening-studio',
+          title: '5. PRO 單句循環精聽・挖空盲聽 ＆ 跟讀評測',
+          desc: '作答後展開精聽台，支援單句無限循環、關鍵字挖空、全盲聽與麥克風口說吻合度評分。',
+          loc: '位置：聽力精聽 → 單句精聽工作台'
+        },
+        {
+          id: 'exam-overpace',
+          title: '6. 整回計時模考交卷 ＆ 超時拖慢題特訓',
+          desc: '閱讀可切換整回寫完統一批改，並自動將超出金證秒數的拖慢題收錄至超時題專區重練。',
+          loc: '位置：閱讀配速 ／ 錯題收藏 → 超時題'
+        }
+      ].map((f) => `
+        <div class="pro-detail-card">
+          <div>
+            <strong style="font-size:0.85rem; display:block; margin-bottom:0.2rem;">${esc(f.title)}</strong>
+            <span style="font-size:0.79rem; color:var(--text-secondary); line-height:1.42; display:block;">${esc(f.desc)}</span>
+          </div>
+          <div class="pro-detail-meta">
+            <span>${esc(f.loc)}</span>
+            ${unlocked ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:0.15rem 0.5rem; font-size:0.74rem;" data-action="jump-pro-feature" data-target="${f.id}">前往使用 →</button>` : ''}
+          </div>
+        </div>
+      `).join('')}
     </div>
 
     ${unlocked ? `
@@ -1466,17 +1578,43 @@ function renderResetModalContent() {
 // ==========================================================================
 // INITIAL PLACEMENT DIAGNOSTIC (多益實力落點前測)
 // ==========================================================================
-const PLACEMENT_QUESTION_IDS = [
-  'l-p1-01', 'l-p2-01', 'l-p3-32', 'l-p4-71',
-  'r-p5-01', 'r-p5-04', 'r-p5-07', 'r-p5-10', 'r-p6-131', 'r-p7-147'
-];
+function buildRandomPlacementQuestionIds() {
+  const pickFromPart = (part, count) => {
+    const all = [];
+    for (const q of QUESTION_INDEX.values()) {
+      if (q.part === part) all.push(q);
+    }
+    const unseen = all.filter((q) => !state.questionStats?.[q.id]);
+    const pool = unseen.length >= count ? unseen : all;
+    return shuffleArray(pool).slice(0, count).map((q) => q.id);
+  };
+  return [
+    ...pickFromPart('part1', 1),
+    ...pickFromPart('part2', 1),
+    ...pickFromPart('part3', 1),
+    ...pickFromPart('part4', 1),
+    ...pickFromPart('part5', 4),
+    ...pickFromPart('part6', 1),
+    ...pickFromPart('part7', 1)
+  ];
+}
 
 function getPlacementQuestions() {
-  return PLACEMENT_QUESTION_IDS.map((id) => QUESTION_INDEX.get(id)).filter(Boolean);
+  if (!ui.placement.questionIds || !ui.placement.questionIds.length) {
+    ui.placement.questionIds = buildRandomPlacementQuestionIds();
+  }
+  return ui.placement.questionIds.map((id) => QUESTION_INDEX.get(id)).filter(Boolean);
 }
 
 function resetPlacementRun() {
-  ui.placement = { stage: 'intro', idx: 0, answers: {}, elapsed: {}, summary: null };
+  ui.placement = {
+    stage: 'intro',
+    idx: 0,
+    questionIds: buildRandomPlacementQuestionIds(),
+    answers: {},
+    elapsed: {},
+    summary: null
+  };
 }
 
 function renderPlacementView() {
@@ -1519,17 +1657,23 @@ function renderPlacementView() {
   if (P.stage === 'quiz' && qs[P.idx]) {
     const q = qs[P.idx];
     const chosen = P.answers[q.id];
+    const hasAnswered = chosen !== undefined;
+    const isCorrect = hasAnswered && chosen === q.answer;
     const isLast = P.idx === total - 1;
     const isListening = q.id.startsWith('l-');
-    const blind = q.id.startsWith('l-p1') || q.id.startsWith('l-p2');
+    const blind = (q.id.startsWith('l-p1') || q.id.startsWith('l-p2')) && !hasAnswered;
     const set = q.parentSet;
-    const pct = Math.round((P.idx / total) * 100);
+    const pct = Math.round(((P.idx + (hasAnswered ? 1 : 0)) / total) * 100);
+    const ansLetter = ['(A)', '(B)', '(C)', '(D)'][q.answer] || '';
+    const chosenLetter = hasAnswered ? (['(A)', '(B)', '(C)', '(D)'][chosen] || '') : '';
+    const rolledAcc = isListening ? getItemAccent(q.id) : '';
+
     return `
       <section class="placement-shell" aria-labelledby="placement-heading">
         <div class="surface-card placement-card">
           <div class="placement-progress-row">
-            <h1 id="placement-heading" class="placement-qcount">第 ${P.idx + 1} / ${total} 題</h1>
-            <span class="tag ${isListening ? 'tag-part' : 'tag-theme'}">${isListening ? '聽力 Listening' : '閱讀 Reading'}</span>
+            <h1 id="placement-heading" class="placement-qcount">第 ${P.idx + 1} / ${total} 題（隨機抽題）</h1>
+            <span class="tag ${isListening ? 'tag-part' : 'tag-theme'}">${isListening ? `聽力 · 隨機口音 ${ACCENT_LABELS[rolledAcc]}` : '閱讀 Reading'}</span>
           </div>
           <div class="placement-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
 
@@ -1543,22 +1687,50 @@ function renderPlacementView() {
               </div>
               ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : ''}
             </div>` : ''}
-          ${set?.passageHtml ? `<div class="passage-pane" style="margin-bottom:1rem;"><div class="doc-body">${set.passageHtml}</div></div>` : ''}
-          ${set?.documents ? `<div class="passage-pane" style="margin-bottom:1rem;">${set.documents.map((d) => `<div class="doc-body">${d.contentHtml}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
+          ${set?.passageHtml ? `<div class="passage-pane" style="margin-bottom:0.6rem;"><div class="doc-body">${set.passageHtml}</div></div>` : ''}
+          ${set?.documents ? `<div class="passage-pane" style="margin-bottom:0.6rem;">${set.documents.map((d) => `<div class="doc-body">${d.contentHtml}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
 
-          <p class="q-stem">${esc(q.stem)}</p>
+          <p class="q-stem" style="margin:0.2rem 0;">${esc(q.stem)}</p>
+
+          ${hasAnswered ? `
+            <div class="instant-verdict ${isCorrect ? 'is-correct' : 'is-wrong'}" role="status">
+              <span>
+                ${isCorrect
+                  ? `答對了！正確答案為 ${ansLetter}`
+                  : `答錯了：您選擇 ${chosenLetter}，正確答案為 ${ansLetter}`}
+              </span>
+              ${isLast
+                ? `<button class="btn btn-primary btn-sm" data-action="submit-placement">完成測驗，計算預估分數 →</button>`
+                : `<button class="btn btn-primary btn-sm" data-action="next-placement">下一題 →</button>`}
+            </div>
+          ` : ''}
+
           <div class="options-list">
             ${q.options.map((opt, idx) => {
               const letter = ['(A)', '(B)', '(C)', '(D)'][idx] || '';
               const label = blind ? `${letter} 點擊選擇聽到的最佳敘述` : opt;
-              return `<button class="option-btn ${chosen === idx ? 'selected' : ''}" data-action="answer-placement" data-qid="${q.id}" data-idx="${idx}">${esc(label)}</button>`;
+              let cls = 'option-btn';
+              if (hasAnswered) {
+                if (idx === q.answer) cls += ' correct';
+                else if (idx === chosen) cls += ' wrong';
+              }
+              return `
+                <button class="${cls}" data-action="answer-placement" data-qid="${q.id}" data-idx="${idx}" ${hasAnswered ? 'disabled' : ''}>
+                  <span>${esc(label)}</span>
+                  ${hasAnswered && idx === q.answer ? '<span>正解</span>' : ''}
+                  ${hasAnswered && idx === chosen && chosen !== q.answer ? '<span>誤選</span>' : ''}
+                </button>
+              `;
             }).join('')}
           </div>
-          <div class="placement-actions">
-            ${isLast
-              ? `<button class="btn btn-primary" data-action="submit-placement" ${chosen === undefined ? 'disabled' : ''}>完成測驗，計算預估分數</button>`
-              : `<button class="btn btn-primary" data-action="next-placement" ${chosen === undefined ? 'disabled' : ''}>下一題</button>`}
-          </div>
+
+          ${hasAnswered ? `
+            <div class="explanation-panel" style="margin-top:0.35rem;">
+              ${q.spokenPrompt ? `<p><strong>題目原文：</strong>${esc(q.spokenPrompt)}</p>` : ''}
+              ${q.translation ? `<p><strong>中譯：</strong>${esc(q.translation)}</p>` : ''}
+              <p><strong>解析：</strong>${esc(q.explanation)}</p>
+            </div>
+          ` : ''}
         </div>
       </section>
     `;
@@ -1862,17 +2034,66 @@ function renderHomeView() {
           }).join('')}
         </div>
 
-        <div class="quick-links-row">
-          <span style="font-size:0.83rem; color:var(--text-secondary);">
-            <strong>PRO 專項捷徑：</strong>瀏覽 10 大主題單字書、限時單字快刷、練習超時題或管理學習資料。
-          </span>
-          <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
-            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="books">主題單字書櫃</button>
-            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="speed">單字四選一快刷${proPillHtml()}</button>
-            <button class="btn btn-secondary btn-sm" data-action="open-vocab-mode" data-mode="audio">聽音辨字測驗${proPillHtml()}</button>
-            <button class="btn btn-secondary btn-sm" data-action="open-overpace">超時拖慢題${proPillHtml()}</button>
-            <button class="btn btn-ghost btn-sm" data-action="open-placement-intro">重新測驗預估分數</button>
-            <button class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="open-reset-modal">${svgIcon('trash', 13)} 清除資料</button>
+        <div class="home-pro-showcase" aria-labelledby="home-pro-title">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+            <div>
+              <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
+                <h3 id="home-pro-title" style="margin:0; font-size:0.98rem; font-weight:800;">PRO 旗艦進階功能專區</h3>
+                <span class="tag ${isProUnlocked(state) ? 'tag-gold' : 'tag-part'}">
+                  ${isProUnlocked(state) ? 'PRO 已啟用 · 6 大進階訓練全數開放' : '目前為標準版 · 輸入序號可解鎖 6 大進階功能'}
+                </span>
+              </div>
+              <p style="margin:0.22rem 0 0; font-size:0.81rem; color:var(--text-secondary);">
+                標準版免費提供 3,000 單字卡、${QUESTION_INDEX.size} 題隨機不重複聽讀題庫與落點前測；PRO 版額外解鎖下方 6 項密集提分工具：
+              </p>
+            </div>
+            <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+              <button class="btn ${isProUnlocked(state) ? 'btn-secondary' : 'btn-primary'} btn-sm" data-action="open-pro-modal">
+                ${svgIcon(isProUnlocked(state) ? 'shield-check' : 'lock', 13)}
+                ${isProUnlocked(state) ? '查看 PRO 授權與說明' : '輸入序號啟用 PRO'}
+              </button>
+              <button class="btn btn-ghost btn-sm" data-action="open-placement-intro">重新測驗預估分數</button>
+              <button class="btn btn-ghost btn-sm" style="color:var(--danger);" data-action="open-reset-modal">${svgIcon('trash', 13)} 清除資料</button>
+            </div>
+          </div>
+
+          <div class="home-pro-grid">
+            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="analytics">
+              <div>
+                <strong style="font-size:0.84rem;">AI 七大能力雷達與曲線${proPillHtml()}</strong>
+                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">診斷 P1–P7、字彙與配速弱點百分比</span>
+              </div>
+            </button>
+            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="ai-drill">
+              <div>
+                <strong style="font-size:0.84rem;">AI 弱點補強 5 題特訓${proPillHtml()}</strong>
+                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">自動挑選錯題、超時題與最低分題型</span>
+              </div>
+            </button>
+            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="vocab-speed">
+              <div>
+                <strong style="font-size:0.84rem;">單字 10 秒限時快刷${proPillHtml()}</strong>
+                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">訓練考場直覺秒殺反應與連對加成</span>
+              </div>
+            </button>
+            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="vocab-audio">
+              <div>
+                <strong style="font-size:0.84rem;">隨機口音聽音辨字 ＆ 拼寫${proPillHtml()}</strong>
+                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">四國隨機口音辨識與聽寫拼字檢核</span>
+              </div>
+            </button>
+            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="listening-studio">
+              <div>
+                <strong style="font-size:0.84rem;">單句循環精聽 ＆ 口說跟讀${proPillHtml()}</strong>
+                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">無限單句循環、關鍵字挖空與發音比對</span>
+              </div>
+            </button>
+            <button type="button" class="pro-detail-card" style="text-align:left;" data-action="jump-pro-feature" data-target="exam-overpace">
+              <div>
+                <strong style="font-size:0.84rem;">計時模考 ＆ 超時題提速${proPillHtml()}</strong>
+                <span style="display:block; font-size:0.77rem; color:var(--text-secondary); margin-top:0.15rem;">整回模擬交卷與超時拖慢題專項重練</span>
+              </div>
+            </button>
           </div>
         </div>
       </div>
@@ -1939,7 +2160,7 @@ function buildVocabQuizQuestion(excludeWordId = null, autoSpeak = false) {
 
   if (autoSpeak) {
     setTimeout(() => {
-      speakText(target.word, { accent: state.prefs.accent, rate: state.prefs.rate });
+      speakText(target.word, { accent: 'random', rate: state.prefs.rate });
     }, 80);
   }
 
@@ -1955,7 +2176,7 @@ function handleVocabQuizTimeout() {
   reviewVocabCard(state, ui.vocabQuiz.wordId, 1);
   const afterRoutine = computeDailyRoutine();
   const wordObj = getVocabById(ui.vocabQuiz.wordId);
-  if (wordObj) speakText(wordObj.word, { accent: state.prefs.accent, rate: state.prefs.rate });
+  if (wordObj) speakText(wordObj.word, { accent: 'random', rate: state.prefs.rate });
   renderMain();
   notifyRoutineTransition(beforeRoutine, afterRoutine, 'vocab');
   scheduleBackgroundSync();
@@ -1987,7 +2208,7 @@ function answerVocabQuizChoice(idx) {
 
   const wordObj = getVocabById(ui.vocabQuiz.wordId);
   if (wordObj) {
-    speakText(wordObj.word, { accent: state.prefs.accent, rate: state.prefs.rate });
+    speakText(wordObj.word, { accent: 'random', rate: state.prefs.rate });
   }
 
   renderMain();
@@ -2012,7 +2233,7 @@ function submitAudioSpellCheck(typedValue) {
   reviewVocabCard(state, wordObj.id, isCorrect ? 4 : 1);
   const afterRoutine = computeDailyRoutine();
 
-  speakText(wordObj.word, { accent: state.prefs.accent, rate: state.prefs.rate });
+  speakText(wordObj.word, { accent: 'random', rate: state.prefs.rate });
   renderMain();
   notifyRoutineTransition(beforeRoutine, afterRoutine, 'vocab');
   scheduleBackgroundSync();
@@ -2296,6 +2517,25 @@ function renderVocabView() {
               </div>
             `}
 
+            ${revealed ? (() => {
+              const ok = qz.spellMode
+                ? qz.spellCorrect
+                : (!qz.timedOut && qz.chosenIdx !== null && qz.options[qz.chosenIdx]?.id === wordObj.id);
+              const msg = qz.timedOut
+                ? `超過 10 秒未作答 · 正解：${wordObj.word}（${wordObj.meaning}）`
+                : ok
+                  ? (qz.elapsedMs <= 4200 && ui.vocabMode === 'speed'
+                    ? `答對了！（${(qz.elapsedMs / 1000).toFixed(1)}s 秒殺正解）`
+                    : `答對了！（${wordObj.word}：${wordObj.meaning}）`)
+                  : `答錯了 · 正解：${wordObj.word}（${wordObj.meaning}）`;
+              return `
+                <div class="instant-verdict ${ok ? 'is-correct' : 'is-wrong'}" role="status">
+                  <span>${esc(msg)}</span>
+                  <button id="btn-next-vocab-quiz" class="btn btn-primary btn-sm" data-action="next-vocab-quiz">下一題單字 [空白鍵] →</button>
+                </div>
+              `;
+            })() : ''}
+
             ${ui.vocabMode === 'audio' && qz.spellMode ? `
               <div style="margin: 0.5rem 0;">
                 <div style="display:flex; gap:0.5rem;">
@@ -2334,6 +2574,7 @@ function renderVocabView() {
                     <button class="${cls}" data-action="answer-vocab-quiz" data-idx="${idx}" ${revealed ? 'disabled' : ''}>
                       <span><strong>[${idx + 1}]</strong> ${esc(labelText)}</span>
                       ${revealed && opt.id === wordObj.id ? '<span>正解</span>' : ''}
+                      ${revealed && idx === qz.chosenIdx && opt.id !== wordObj.id ? '<span>誤選</span>' : ''}
                     </button>
                   `;
                 }).join('')}
@@ -2357,9 +2598,7 @@ function renderVocabView() {
                   <p class="example-en">${esc(wordObj.example)}</p>
                   <p class="example-zh">${esc(wordObj.translation)}</p>
                 </div>` : ''}
-                <div style="display:flex; justify-content:flex-end; margin-top:0.75rem;">
-                  <button id="btn-next-vocab-quiz" class="btn btn-primary" data-action="next-vocab-quiz">下一題單字 [空白鍵] →</button>
-                </div>
+
               </div>
             ` : ''}
           </div>
@@ -2495,6 +2734,26 @@ function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
 
       <p class="q-stem">${esc(q.stem)}</p>
 
+      ${reveal ? (() => {
+        const isCorrect = chosen === q.answer;
+        const ansLetter = ['(A)', '(B)', '(C)', '(D)'][q.answer] || '';
+        const chosenLetter = chosen !== undefined ? (['(A)', '(B)', '(C)', '(D)'][chosen] || '') : '';
+        return `
+          <div class="instant-verdict ${isCorrect ? 'is-correct' : 'is-wrong'}" role="status">
+            <span>
+              ${isCorrect
+                ? `答對了！正確答案為 ${ansLetter}`
+                : `答錯了：您選擇 ${chosenLetter || '未作答'}，正確答案為 ${ansLetter}`}
+            </span>
+            ${ui.route === 'reading' && !ui.examMode && ui.readingPart === 'part5'
+              ? `<button class="btn btn-primary btn-sm" data-action="reading-next">下一題 →</button>`
+              : (ui.route === 'listening' && (ui.listeningPart === 'part1' || ui.listeningPart === 'part2')
+                ? `<button class="btn btn-primary btn-sm" data-action="listening-next">下一題 →</button>`
+                : '')}
+          </div>
+        `;
+      })() : ''}
+
       <div class="options-list">
         ${q.options.map((optText, idx) => {
           const letter = ['(A)', '(B)', '(C)', '(D)'][idx] || '';
@@ -2542,8 +2801,9 @@ function renderQuestionCardHtml(q, { showFeedback, blindOptions = false }) {
 // ==========================================================================
 // VIEW 3: 聽力精聽與跟讀室 (Single-Line Loop, Masking & Shadowing)
 // ==========================================================================
-function getFilteredListeningSets() {
-  return LISTENING_SETS.filter((s) => s.part === ui.listeningPart);
+function getFilteredListeningSets(forceReshuffle = false) {
+  const raw = RAW_LISTENING_BY_PART[ui.listeningPart] || [];
+  return ensureRandomNonRepeatingDeck(ui.listeningPart, raw, forceReshuffle);
 }
 
 function formatMaskedTranscriptHtml(text, maskMode) {
@@ -2652,8 +2912,8 @@ function renderListeningView() {
     ${renderRoutineStrip('listening')}
     <div class="page-title-row">
       <div>
-        <h1 class="page-heading">Step 2 · 聽力多口音精聽室</h1>
-        <p class="page-subheading">支援美／英／澳三國口音、單句無限循環精聽、關鍵字挖空盲聽與口說跟讀評測。</p>
+        <h1 class="page-heading">Step 2 · 聽力隨機多口音精聽室</h1>
+        <p class="page-subheading">全題庫共 <strong>${QUESTION_INDEX.size}</strong> 題隨機不重複出題 · 自動隨機切換美／英／澳／加四國考場口音。</p>
       </div>
       <div class="segmented-tabs" role="tablist">
         <button class="seg-btn ${ui.listeningPart === 'part1' ? 'active' : ''}" data-action="set-listening-part" data-part="part1">Part 1 照片</button>
@@ -2675,21 +2935,15 @@ function renderListeningView() {
 
   const set = sets[ui.listeningIndex];
   const atLastSet = ui.listeningIndex >= sets.length - 1;
-  const effectiveAccent = state.prefs.accent === 'auto' ? (set.accentHint || 'en-US') : state.prefs.accent;
+  const effectiveAccent = getItemAccent(set.id);
   const allAnswered = set.questions.every((q) => ui.sessionAnswers[q.id] !== undefined);
+  const unseenInPart = sets.filter((s) => !isBankItemAttempted(s)).length;
 
-  const accentMenuHtml = renderCustomMenu({
-    menuId: 'listening-accent',
-    kicker: '口音',
-    currentValue: state.prefs.accent,
-    ariaLabel: '選擇英語口音',
-    options: [
-      { value: 'auto', label: '依題庫擬真', triggerLabel: `依題庫擬真 (${effectiveAccent})`, badge: effectiveAccent },
-      { value: 'en-US', label: '美式英語', triggerLabel: '美式英語 (US)', badge: 'US' },
-      { value: 'en-GB', label: '英式英語', triggerLabel: '英式英語 (UK)', badge: 'UK' },
-      { value: 'en-AU', label: '澳洲英語', triggerLabel: '澳洲英語 (AU)', badge: 'AU' }
-    ]
-  });
+  const accentBadgeHtml = `
+    <button type="button" class="btn btn-secondary btn-sm" data-action="reroll-listening-accent" title="點擊重新隨機抽換四國口音">
+      隨機口音：${esc(ACCENT_LABELS[effectiveAccent] || effectiveAccent)}
+    </button>
+  `;
 
   const rateMenuHtml = renderCustomMenu({
     menuId: 'listening-rate',
@@ -2712,13 +2966,12 @@ function renderListeningView() {
             <button id="btn-play-listening" class="btn btn-primary" data-action="toggle-play-listening">
               ${ui.isPlayingAudio && ui.loopingLineIdx === -1 ? `${svgIcon('stop', 13)} 停止播放` : `${svgIcon('play', 13)} 播放整組音檔`}
             </button>
-            ${accentMenuHtml}
+            ${accentBadgeHtml}
             ${rateMenuHtml}
           </div>
           <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
-            <button class="btn btn-secondary btn-sm" data-action="toggle-transcript">
-              ${ui.showTranscript || allAnswered ? '收合精聽工作台' : '開啟單句循環 / 跟讀工作台'}
-            </button>
+            <span style="font-size:0.78rem; color:var(--text-muted);">未練 ${unseenInPart}/${sets.length}</span>
+            <button class="btn btn-secondary btn-sm" data-action="reshuffle-part-deck">隨機換題</button>
             <button class="btn btn-secondary btn-sm" data-action="listening-prev" ${ui.listeningIndex === 0 ? 'disabled' : ''}>上一題組</button>
             ${!atLastSet ? `
               <button class="btn btn-primary btn-sm" data-action="listening-next">下一題組</button>
@@ -2731,23 +2984,30 @@ function renderListeningView() {
         <h2 style="margin:0.9rem 0 0.35rem; font-size:1.05rem;">${esc(set.title)}</h2>
 
         ${set.sceneSvg ? `<div class="scene-frame">${set.sceneSvg}</div>` : ''}
-
-        ${(ui.showTranscript || allAnswered) ? renderProTranscriptStudio(set) : ''}
       </div>
 
       <div class="question-stack">
         ${set.questions.map((q) => renderQuestionCardHtml(q, { showFeedback: true, blindOptions: Boolean(q.blindOptions) })).join('')}
       </div>
 
-      ${allAnswered && (!atLastSet || nextPartInfo) ? `
-        <div style="margin-top:1rem; display:flex; justify-content:flex-end;">
-          ${!atLastSet ? `
-            <button class="btn btn-primary" data-action="listening-next">前往下一題組 →</button>
-          ` : `
-            <button class="btn btn-primary" data-action="set-listening-part" data-part="${nextPartInfo.part}">${esc(nextPartInfo.label)}</button>
-          `}
-        </div>
-      ` : ''}
+      ${(() => {
+        const transcriptOpen = ui.showTranscript !== null ? ui.showTranscript : allAnswered;
+        return `
+          <div style="margin-top:0.9rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.45rem;">
+              <button class="btn btn-secondary btn-sm" data-action="toggle-transcript">
+                ${transcriptOpen ? '收合下方聽力原文與精聽工作台' : '展開下方聽力原文 / PRO 精聽工作台'}
+              </button>
+              ${allAnswered && (!atLastSet || nextPartInfo) ? (
+                !atLastSet
+                  ? `<button class="btn btn-primary btn-sm" data-action="listening-next">前往下一題組 →</button>`
+                  : `<button class="btn btn-primary btn-sm" data-action="set-listening-part" data-part="${nextPartInfo.part}">${esc(nextPartInfo.label)}</button>`
+              ) : ''}
+            </div>
+            ${transcriptOpen ? renderProTranscriptStudio(set) : ''}
+          </div>
+        `;
+      })()}
     </section>
   `;
 }
@@ -2755,10 +3015,9 @@ function renderListeningView() {
 // ==========================================================================
 // VIEW 4: 文法與商務閱讀配速室 (Part 5 / Part 6 / Part 7)
 // ==========================================================================
-function getFilteredReadingItems() {
-  if (ui.readingPart === 'part5') return PART5_QUESTIONS;
-  if (ui.readingPart === 'part6') return PART6_PASSAGES;
-  return PART7_PASSAGES;
+function getFilteredReadingItems(forceReshuffle = false) {
+  const raw = RAW_READING_BY_PART[ui.readingPart] || PART5_QUESTIONS;
+  return ensureRandomNonRepeatingDeck(ui.readingPart, raw, forceReshuffle);
 }
 
 function renderReadingView() {
@@ -2776,8 +3035,8 @@ function renderReadingView() {
     ${renderRoutineStrip('reading')}
     <div class="page-title-row">
       <div>
-        <h1 class="page-heading">Step 3 · 閱讀配速刷題室</h1>
-        <p class="page-subheading">每題即時比對金色證書標準作答秒數；超時題與錯題皆自動歸檔供考前針對性提速。</p>
+        <h1 class="page-heading">Step 3 · 閱讀隨機不重複配速室</h1>
+        <p class="page-subheading">全題庫共 <strong>${QUESTION_INDEX.size}</strong> 題隨機不重複出題 · 點擊選項立即於原地顯示對錯與詳解。</p>
       </div>
       <div class="segmented-tabs" role="tablist">
         <button class="seg-btn ${ui.readingPart === 'part5' ? 'active' : ''}" data-action="set-reading-part" data-part="part5">Part 5 句子填空</button>
@@ -2796,8 +3055,11 @@ function renderReadingView() {
     `;
   }
 
+  const unseenReading = items.filter((it) => !isBankItemAttempted(it)).length;
+
   if (ui.readingPart === 'part5') {
-    const targetTotal = items.reduce((acc, q) => acc + (q.targetSeconds || 25), 0);
+    const examSlice = items.slice(ui.readingIndex, ui.readingIndex + 20);
+    const targetTotal = examSlice.reduce((acc, q) => acc + (q.targetSeconds || 25), 0);
     const currentQ = items[ui.readingIndex];
     const atLastItem = ui.readingIndex >= items.length - 1;
 
@@ -2816,7 +3078,8 @@ function renderReadingView() {
           </div>
           ${!ui.examMode ? `
             <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
-              <span style="font-size:0.85rem; color:var(--text-secondary);">第 ${ui.readingIndex + 1} / ${items.length} 題</span>
+              <span style="font-size:0.8rem; color:var(--text-muted);">未練 ${unseenReading}/${items.length}</span>
+              <button class="btn btn-secondary btn-sm" data-action="reshuffle-part-deck">隨機換題</button>
               <button class="btn btn-secondary btn-sm" data-action="reading-prev" ${ui.readingIndex === 0 ? 'disabled' : ''}>上一題</button>
               ${!atLastItem ? `
                 <button class="btn btn-primary btn-sm" data-action="reading-next">下一題</button>
@@ -2829,7 +3092,7 @@ function renderReadingView() {
 
         ${ui.examMode ? `
           <div class="question-stack">
-            ${items.map((q, idx) => renderQuestionCardHtml({ ...q, numberLabel: String(101 + idx) }, { showFeedback: true })).join('')}
+            ${examSlice.map((q, idx) => renderQuestionCardHtml({ ...q, numberLabel: String(101 + idx) }, { showFeedback: true })).join('')}
           </div>
           <div style="margin-top:1.2rem; display:flex; gap:0.75rem; justify-content:flex-end;">
             ${!ui.examSubmitted ? `
@@ -2885,7 +3148,8 @@ function renderReadingView() {
           </button>
         </div>
         <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
-          <span style="font-size:0.85rem; color:var(--text-secondary);">題組 ${ui.readingIndex + 1} / ${items.length}</span>
+          <span style="font-size:0.8rem; color:var(--text-muted);">未練 ${unseenReading}/${items.length} 組</span>
+          <button class="btn btn-secondary btn-sm" data-action="reshuffle-part-deck">隨機換題組</button>
           <button class="btn btn-secondary btn-sm" data-action="reading-prev" ${ui.readingIndex === 0 ? 'disabled' : ''}>上一組</button>
           ${!atLastSet ? `
             <button class="btn btn-primary btn-sm" data-action="reading-next">下一組</button>
@@ -2996,27 +3260,27 @@ function renderAnalyticsView() {
         ${q.parentSet?.audioLines ? `
           <div class="audio-console">
             <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
-              <strong>聽力特訓音檔：${esc(q.parentSet.title || '')}</strong>
+              <strong>聽力特訓音檔：${esc(q.parentSet.title || '')}（隨機口音：${esc(ACCENT_LABELS[getItemAccent(q.id)])}）</strong>
               <button class="btn btn-primary btn-sm" data-action="toggle-play-retry-audio" data-qid="${q.id}">
                 ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 播放本題音檔`}
               </button>
             </div>
             ${q.parentSet.sceneSvg ? `<div class="scene-frame">${q.parentSet.sceneSvg}</div>` : ''}
-            ${hasAnswered ? `
-              <div class="transcript-box">
-                ${q.parentSet.audioLines.map((line, idx) => `
-                  <div class="transcript-line-pro ${ui.activeAudioLine === idx ? 'speaking' : ''}" data-transcript-idx="${idx}">
-                    <div><strong>${esc(line.speaker)}:</strong> ${esc(line.text)}</div>
-                  </div>
-                `).join('')}
-              </div>
-            ` : ''}
           </div>
         ` : ''}
 
         ${q.parentSet?.passageHtml ? `<div class="passage-pane" style="margin-bottom:1rem;"><div class="doc-body">${q.parentSet.passageHtml}</div></div>` : ''}
         ${q.parentSet?.documents ? `<div class="passage-pane" style="margin-bottom:1rem;">${q.parentSet.documents.map((d) => `<div class="doc-body">${d.contentHtml}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
         ${renderQuestionCardHtml(q, { showFeedback: true })}
+        ${hasAnswered && q.parentSet?.audioLines ? `
+          <div class="transcript-box" style="margin-top:0.85rem;">
+            ${q.parentSet.audioLines.map((line, idx) => `
+              <div class="transcript-line-pro ${ui.activeAudioLine === idx ? 'speaking' : ''}" data-transcript-idx="${idx}">
+                <div><strong>${esc(line.speaker)}:</strong> ${esc(line.text)}</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
       </section>
     `;
   }
@@ -3193,26 +3457,26 @@ function renderNotebookView() {
         ${q.parentSet && q.parentSet.audioLines ? `
           <div class="audio-console" style="margin-bottom:1rem;">
             <div style="display:flex; align-items:center; justify-content:space-between; gap:0.6rem; flex-wrap:wrap;">
-              <strong>聽力重聽：${esc(q.parentSet.title || '')}</strong>
+              <strong>聽力重聽：${esc(q.parentSet.title || '')}（隨機口音：${esc(ACCENT_LABELS[getItemAccent(q.id)])}）</strong>
               <button class="btn btn-primary btn-sm" data-action="toggle-play-retry-audio" data-qid="${q.id}">
                 ${ui.isPlayingAudio ? `${svgIcon('stop', 12)} 停止播放` : `${svgIcon('play', 12)} 重播本題音檔`}
               </button>
             </div>
             ${q.parentSet.sceneSvg ? `<div class="scene-frame">${q.parentSet.sceneSvg}</div>` : ''}
-            ${hasAnsweredRetry ? `
-              <div class="transcript-box">
-                ${q.parentSet.audioLines.map((line, idx) => `
-                  <div class="transcript-line-pro ${ui.activeAudioLine === idx ? 'speaking' : ''}" data-transcript-idx="${idx}">
-                    <div><strong>${esc(line.speaker)}:</strong> ${esc(line.text)}</div>
-                  </div>
-                `).join('')}
-              </div>
-            ` : ''}
           </div>
         ` : ''}
         ${q.parentSet && q.parentSet.passageHtml ? `<div class="passage-pane" style="margin-bottom:1rem;"><div class="doc-body">${q.parentSet.passageHtml}</div></div>` : ''}
         ${q.parentSet && q.parentSet.documents ? `<div class="passage-pane" style="margin-bottom:1rem;">${q.parentSet.documents.map((d) => `<div class="doc-body">${d.contentHtml}</div>`).join('<hr class="doc-divider"/>')}</div>` : ''}
         ${renderQuestionCardHtml(q, { showFeedback: true })}
+        ${hasAnsweredRetry && q.parentSet?.audioLines ? `
+          <div class="transcript-box" style="margin-top:0.85rem;">
+            ${q.parentSet.audioLines.map((line, idx) => `
+              <div class="transcript-line-pro ${ui.activeAudioLine === idx ? 'speaking' : ''}" data-transcript-idx="${idx}">
+                <div><strong>${esc(line.speaker)}:</strong> ${esc(line.text)}</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
       </section>
     `;
   }
@@ -3389,7 +3653,7 @@ function renderMain() {
 
   updateCheckInHeaderBadge();
 
-  if (ui.placementOpen || needsPlacementTest(state)) root.innerHTML = renderPlacementView();
+  if (ui.placementOpen || (ui.route === 'home' && needsPlacementTest(state))) root.innerHTML = renderPlacementView();
   else if (ui.route === 'home') root.innerHTML = renderHomeView();
   else if (ui.route === 'vocab') root.innerHTML = renderVocabView();
   else if (ui.route === 'listening') root.innerHTML = renderListeningView();
@@ -3555,6 +3819,74 @@ async function handleActionClick(btn) {
 
   if (action === 'submit-pro-serial') {
     submitProSerialInput();
+    return;
+  }
+
+  if (action === 'jump-pro-feature') {
+    const target = btn.dataset.target;
+    const labels = {
+      'analytics': 'AI 七大能力雷達與成長曲線',
+      'ai-drill': 'AI 弱點補強特訓',
+      'vocab-speed': '單字 10 秒限時快刷',
+      'vocab-audio': '多口音聽音辨字測驗',
+      'listening-studio': 'PRO 單句精聽與口說跟讀工作台',
+      'exam-overpace': '超時拖慢題與計時模考'
+    };
+    if (!requirePro(labels[target] || 'PRO 進階功能')) return;
+    const m = document.getElementById('pro-modal');
+    if (m) m.hidden = true;
+
+    if (target === 'analytics') {
+      ui.aiDrillActive = false;
+      navigate('analytics');
+    } else if (target === 'ai-drill') {
+      const diag = computeFullDiagnostics(state, { vocabList: getAllVocabList(), questionIndex: QUESTION_INDEX });
+      launchQuestionDrillQueue(diag.recommendedDrillIds, 'AI 弱點補強特訓（精選 5 題）');
+    } else if (target === 'vocab-speed') {
+      ui.vocabMode = 'speed';
+      ui.vocabQuiz = null;
+      navigate('vocab');
+    } else if (target === 'vocab-audio') {
+      ui.vocabMode = 'audio';
+      ui.vocabQuiz = null;
+      navigate('vocab');
+    } else if (target === 'listening-studio') {
+      ui.showTranscript = true;
+      navigate('listening');
+    } else if (target === 'exam-overpace') {
+      ui.notebookTab = 'overpace';
+      ui.retryMode = false;
+      navigate('notebook');
+    }
+    return;
+  }
+
+  if (action === 'reshuffle-part-deck') {
+    stopAllAudioAndRecorders();
+    if (ui.route === 'listening') {
+      getFilteredListeningSets(true);
+      ui.listeningIndex = 0;
+      ui.showTranscript = null;
+    } else if (ui.route === 'reading') {
+      getFilteredReadingItems(true);
+      ui.readingIndex = 0;
+      ui.examSubmitted = false;
+    }
+    resetQuestionStopwatch();
+    renderMain();
+    showToast('已從未練題池隨機抽換新題');
+    return;
+  }
+
+  if (action === 'reroll-listening-accent') {
+    stopAllAudioAndRecorders();
+    const sets = getFilteredListeningSets();
+    const set = sets[ui.listeningIndex];
+    if (set) {
+      const nextAcc = getItemAccent(set.id, true);
+      renderMain();
+      showToast(`已隨機切換口音：${ACCENT_LABELS[nextAcc]}`);
+    }
     return;
   }
 
@@ -4118,7 +4450,7 @@ async function handleActionClick(btn) {
     ui.cardFlipped = true;
     const card = getVocabById(ui.currentCardId);
     if (card) {
-      speakText(card.word, { accent: state.prefs.accent, rate: state.prefs.rate });
+      speakText(card.word, { accent: 'random', rate: state.prefs.rate });
     }
     renderMain();
     return;
@@ -4143,13 +4475,13 @@ async function handleActionClick(btn) {
 
   if (action === 'speak-word') {
     const v = getVocabById(btn.dataset.id);
-    if (v) speakText(v.word, { accent: state.prefs.accent, rate: state.prefs.rate });
+    if (v) speakText(v.word, { accent: 'random', rate: state.prefs.rate });
     return;
   }
 
   if (action === 'speak-example') {
     const v = getVocabById(btn.dataset.id);
-    if (v) speakText(v.example || v.word, { accent: state.prefs.accent, rate: state.prefs.rate });
+    if (v) speakText(v.example || v.word, { accent: 'random', rate: state.prefs.rate });
     return;
   }
 
@@ -4258,7 +4590,7 @@ async function handleActionClick(btn) {
     const beforeRoutine = computeDailyRoutine();
     const items = getFilteredReadingItems();
     const targetQuestions = ui.readingPart === 'part5'
-      ? items
+      ? items.slice(ui.readingIndex, ui.readingIndex + 20)
       : (items[ui.readingIndex]?.questions || []);
 
     let correctCount = 0;
@@ -4299,7 +4631,7 @@ async function handleActionClick(btn) {
     stopAllAudioAndRecorders();
     ui.listeningPart = btn.dataset.part;
     ui.listeningIndex = 0;
-    ui.showTranscript = false;
+    ui.showTranscript = null;
     resetQuestionStopwatch();
     renderMain();
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -4308,7 +4640,7 @@ async function handleActionClick(btn) {
 
   if (action === 'listening-prev' || action === 'listening-next') {
     stopAllAudioAndRecorders();
-    ui.showTranscript = false;
+    ui.showTranscript = null;
     ui.listeningIndex += action === 'listening-next' ? 1 : -1;
     resetQuestionStopwatch();
     renderMain();
@@ -4317,7 +4649,11 @@ async function handleActionClick(btn) {
   }
 
   if (action === 'toggle-transcript') {
-    ui.showTranscript = !ui.showTranscript;
+    const sets = getFilteredListeningSets();
+    const set = sets[ui.listeningIndex];
+    const allAns = Boolean(set && set.questions.every((q) => ui.sessionAnswers[q.id] !== undefined));
+    const curOpen = ui.showTranscript !== null ? ui.showTranscript : allAns;
+    ui.showTranscript = !curOpen;
     renderMain();
     return;
   }
@@ -4341,7 +4677,7 @@ async function handleActionClick(btn) {
     const line = set?.audioLines?.[lineIdx];
     if (!line) return;
     stopAllAudioAndRecorders();
-    const accent = state.prefs.accent === 'auto' ? (set.accentHint || 'en-US') : state.prefs.accent;
+    const accent = getItemAccent(set.id);
     ui.isPlayingAudio = true;
     ui.activeAudioLine = lineIdx;
     renderMain();
@@ -4372,7 +4708,7 @@ async function handleActionClick(btn) {
     if (!line) return;
 
     stopAllAudioAndRecorders();
-    const accent = state.prefs.accent === 'auto' ? (set.accentHint || 'en-US') : state.prefs.accent;
+    const accent = getItemAccent(set.id);
     ui.loopingLineIdx = lineIdx;
     ui.isPlayingAudio = true;
     ui.loopCycle = 1;
@@ -4412,7 +4748,7 @@ async function handleActionClick(btn) {
     if (!line) return;
 
     stopAllAudioAndRecorders();
-    const accent = state.prefs.accent === 'auto' ? (set.accentHint || 'en-US') : state.prefs.accent;
+    const accent = getItemAccent(set.id);
     const shadowKey = `${set.id}-${lineIdx}`;
     ui.isRecordingShadow = true;
     ui.shadowingLineIdx = lineIdx;
@@ -4490,7 +4826,7 @@ async function handleActionClick(btn) {
     const set = sets[ui.listeningIndex];
     if (!set) return;
     stopAllAudioAndRecorders();
-    const accent = state.prefs.accent === 'auto' ? (set.accentHint || 'en-US') : state.prefs.accent;
+    const accent = getItemAccent(set.id);
     ui.isPlayingAudio = true;
     renderMain();
 
@@ -4521,7 +4857,7 @@ async function handleActionClick(btn) {
     const q = QUESTION_INDEX.get(btn.dataset.qid);
     const set = q?.parentSet;
     if (!set?.audioLines) return;
-    const accent = state.prefs.accent === 'auto' ? (set.accentHint || 'en-US') : state.prefs.accent;
+    const accent = getItemAccent(set.id);
     ui.isPlayingAudio = true;
     renderMain();
 
@@ -4976,7 +5312,7 @@ function init() {
         e.preventDefault();
         ui.cardFlipped = true;
         const card = getVocabById(ui.currentCardId);
-        if (card) speakText(card.word, { accent: state.prefs.accent, rate: state.prefs.rate });
+        if (card) speakText(card.word, { accent: 'random', rate: state.prefs.rate });
         renderMain();
       } else if (ui.cardFlipped && ['1', '2', '3', '4'].includes(e.key)) {
         e.preventDefault();

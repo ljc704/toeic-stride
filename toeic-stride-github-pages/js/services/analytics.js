@@ -131,6 +131,15 @@ export function computeFullDiagnostics(state, { vocabList, questionIndex }) {
     drillSet.add(item.id);
   }
 
+  const shuffle = (arr) => {
+    const out = [...arr];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  };
+
   const weakQuestionDims = sortedWeak.filter((d) => d.part);
   for (const dim of weakQuestionDims) {
     const candidates = allQuestions.filter((q) => {
@@ -138,21 +147,19 @@ export function computeFullDiagnostics(state, { vocabList, questionIndex }) {
       if (dim.key === 'p34') return q.part === 'part3' || q.part === 'part4';
       return q.part === dim.part;
     });
-    // Prefer unattempted first, then previously missed
-    candidates.sort((a, b) => {
-      const sa = stats[a.id];
-      const sb = stats[b.id];
-      if (!sa && sb) return -1;
-      if (sa && !sb) return 1;
-      return 0;
-    });
-    for (const c of candidates) {
-      if (drillSet.size >= 5) break;
-      drillSet.add(c.id);
+    const unseen = shuffle(candidates.filter((q) => !stats[q.id]));
+    const seen = shuffle(candidates.filter((q) => Boolean(stats[q.id])));
+    let addedFromDim = 0;
+    for (const c of [...unseen, ...seen]) {
+      if (drillSet.size >= 5 || addedFromDim >= 2) break;
+      if (!drillSet.has(c.id)) {
+        drillSet.add(c.id);
+        addedFromDim += 1;
+      }
     }
   }
 
-  for (const q of allQuestions) {
+  for (const q of shuffle(allQuestions)) {
     if (drillSet.size >= 5) break;
     drillSet.add(q.id);
   }

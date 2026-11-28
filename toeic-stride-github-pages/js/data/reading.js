@@ -1,7 +1,9 @@
+import { EXTRA_PART5_QUESTIONS, EXTRA_PART6_PASSAGES, EXTRA_PART7_PASSAGES } from './question-bank-1500.js';
+
 // Authentic TOEIC Reading Question Bank (Part 5, Part 6, Part 7)
 // Structured so every sub-question has a globally unique id for Mistake Notebook & Bookmarks.
 
-export const PART5_QUESTIONS = [
+const CORE_PART5_QUESTIONS = [
   {
     id: 'r-p5-01',
     part: 'part5',
@@ -232,7 +234,9 @@ export const PART5_QUESTIONS = [
   }
 ];
 
-export const PART6_PASSAGES = [
+export const PART5_QUESTIONS = [...CORE_PART5_QUESTIONS, ...EXTRA_PART5_QUESTIONS];
+
+const CORE_PART6_PASSAGES = [
   {
     id: 'r-p6-set1',
     part: 'part6',
@@ -407,7 +411,9 @@ export const PART6_PASSAGES = [
   }
 ];
 
-export const PART7_PASSAGES = [
+export const PART6_PASSAGES = [...CORE_PART6_PASSAGES, ...EXTRA_PART6_PASSAGES];
+
+const CORE_PART7_PASSAGES = [
   {
     id: 'r-p7-set1',
     part: 'part7',
@@ -599,3 +605,5 @@ export const PART7_PASSAGES = [
     ]
   }
 ];
+
+export const PART7_PASSAGES = [...CORE_PART7_PASSAGES, ...EXTRA_PART7_PASSAGES];

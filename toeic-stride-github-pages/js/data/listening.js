@@ -1,7 +1,9 @@
+import { EXTRA_LISTENING_SETS } from './question-bank-1500.js';
+
 // Authentic TOEIC Listening Simulation Bank (Part 1 - Part 4)
 // Supports US (en-US), British (en-GB), and Australian (en-AU) accents via Web Speech API.
 
-export const LISTENING_SETS = [
+const CORE_LISTENING_SETS = [
   // === PART 1: Photographs ===
   {
     id: 'l-p1-set1',
@@ -347,3 +349,4 @@ export const LISTENING_SETS = [
     ]
   }
 ];
+export const LISTENING_SETS = [...CORE_LISTENING_SETS, ...EXTRA_LISTENING_SETS];

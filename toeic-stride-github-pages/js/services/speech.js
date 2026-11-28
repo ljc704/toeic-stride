@@ -1,4 +1,23 @@
-// Multi-Accent Web Speech & PRO Shadowing Engine for TOEIC Stride (US / UK / AU)
+// Multi-Accent Web Speech & PRO Shadowing Engine for TOEIC Stride (Random US / UK / AU / CA)
+
+export const TOEIC_ACCENTS = ['en-US', 'en-GB', 'en-AU', 'en-CA'];
+export const ACCENT_LABELS = {
+  'en-US': '美式 (US)',
+  'en-GB': '英式 (UK)',
+  'en-AU': '澳洲 (AU)',
+  'en-CA': '加拿大 (CA)'
+};
+
+export function pickRandomToeicAccent() {
+  return TOEIC_ACCENTS[Math.floor(Math.random() * TOEIC_ACCENTS.length)];
+}
+
+function resolveAccent(accent) {
+  if (!accent || accent === 'random' || accent === 'auto') {
+    return pickRandomToeicAccent();
+  }
+  return accent;
+}
 
 let cachedVoices = [];
 let stopRequested = false;
@@ -84,7 +103,7 @@ export function speakText(text, { accent = 'en-US', rate = 1.0, speaker = '', on
 
   const cleanText = normalizeSpokenOptionPrefix(text, false);
   const utter = new SpeechSynthesisUtterance(cleanText);
-  const lang = accent === 'auto' ? 'en-US' : accent;
+  const lang = resolveAccent(accent);
   utter.lang = lang;
   utter.rate = rate;
 
@@ -131,7 +150,7 @@ export function loopSingleLine(
 
     const cleanText = normalizeSpokenOptionPrefix(line.text, true);
     const utter = new SpeechSynthesisUtterance(cleanText);
-    const lang = accent === 'auto' ? 'en-US' : accent;
+    const lang = resolveAccent(accent);
     utter.lang = lang;
     utter.rate = rate;
 
@@ -182,7 +201,7 @@ export function speakDialogue(lines, { accent = 'en-US', rate = 1.0, onLineChang
 
     const cleanText = normalizeSpokenOptionPrefix(line.text, true);
     const utter = new SpeechSynthesisUtterance(cleanText);
-    const lang = accent === 'auto' ? 'en-US' : accent;
+    const lang = resolveAccent(accent);
     utter.lang = lang;
     utter.rate = rate;
 

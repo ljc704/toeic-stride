@@ -54,7 +54,7 @@ export function createDefaultState() {
     schemaVersion: 3,
     updatedAt: Date.now(),
     prefs: {
-      accent: 'auto',        // 'auto' | 'en-US' | 'en-GB' | 'en-AU'
+      accent: 'random',      // random 4-country TOEIC accents
       rate: 1.0,             // 0.85 | 1.0 | 1.15
       themeMode: 'light',    // 'light' | 'dark'
       targetScore: 860,      // 400..990
