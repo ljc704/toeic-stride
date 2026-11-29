@@ -3916,7 +3916,7 @@ function renderAnalyticsView() {
             </div>
             <span class="tag tag-part">目前 ${diag.est.score ?? 0} 分</span>
           </div>
-          ${renderScoreTrendSvg(state.scoreHistory, diag.est.score, diag.targetScore)}
+          ${renderScoreTrendSvg(state.scoreHistory, diag.est.score, diag.targetScore, state.placement?.completed ? state.placement.score : 0)}
           <div style="margin-top:0.85rem;" class="dim-bar-list">
             ${diag.dimensions.map((d) => `
               <div class="dim-bar-row">

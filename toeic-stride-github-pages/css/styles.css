@@ -2925,6 +2925,8 @@ textarea:focus-visible {
 .placement-split { display: flex; justify-content: center; gap: 0.8rem; }
 .placement-split .hero-subscore-pill { background: var(--brand-navy-soft); color: var(--brand-navy); }
 .placement-split .hero-subscore-label { color: var(--text-secondary); }
+.placement-split .hero-subscore-val { color: var(--brand-navy); }
+.placement-card .gauge-wrap { background: var(--hero-bg); border-radius: var(--radius-md, 14px); padding: 0.9rem 1rem 0.4rem; width: 100%; box-sizing: border-box; }
 
 /* ===== PRO Serial Key Activation & Lock Gates ===== */
 .pro-edition-chip.is-locked {

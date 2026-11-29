@@ -517,12 +517,17 @@ export function batchImportCustomWords(state, rawText) {
 
   let added = 0;
   for (const line of lines) {
-    // Supports formats like: "word | pos | meaning | example" or "word - meaning" or "word, meaning" or "word\tmeaning"
-    const parts = line.includes('|')
-      ? line.split('|').map((s) => s.trim())
-      : line.includes('\t')
-        ? line.split('\t').map((s) => s.trim())
-        : line.split(/\s+[-—:：,]\s+/).map((s) => s.trim());
+    // Supports formats like: "word | pos | meaning | example", "word - meaning", "word, meaning",
+    // "word,meaning", "word：meaning", "word\tmeaning" or "word 中文解釋"
+    let parts;
+    if (line.includes('|')) parts = line.split('|').map((s) => s.trim());
+    else if (line.includes('\t')) parts = line.split('\t').map((s) => s.trim());
+    else if ((line.match(/\s[-—–]\s/g) || []).length >= 2) parts = line.split(/\s[-—–]\s/).map((s) => s.trim());
+    else {
+      const m = line.match(/^(.+?)\s*(?:\s[-—–]\s|[,，:：;；=])\s*(.+)$/)
+        || line.match(/^([A-Za-z][A-Za-z0-9'’.\-\s]*?)\s+([^\x00-\x7F].*)$/);
+      parts = m ? [m[1].trim(), m[2].trim()] : [line];
+    }
 
     if (parts.length >= 3) {
       const res = addCustomWord(state, {

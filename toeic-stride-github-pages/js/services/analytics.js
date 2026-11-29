@@ -315,7 +315,7 @@ export function renderRadarSvg(dimensions, targetPct = 80) {
 /**
  * Predicted TOEIC Score Growth Curve SVG
  */
-export function renderScoreTrendSvg(scoreHistory = {}, currentScore = null, targetScore = 860) {
+export function renderScoreTrendSvg(scoreHistory = {}, currentScore = null, targetScore = 860, baselineScore = 0) {
   const entries = Object.entries(scoreHistory || {})
     .filter(([, v]) => v && v.score)
     .sort((a, b) => a[0].localeCompare(b[0]));
@@ -329,11 +329,11 @@ export function renderScoreTrendSvg(scoreHistory = {}, currentScore = null, targ
     pointsData.push({ label: getTodayKey().slice(5), score: currentScore });
   }
 
-  // If only 1 point exists, show a clean initial baseline anchor so the curve is visually informative
+  // If only 1 point exists, anchor the curve with the real placement-test score (never a fabricated value)
   if (pointsData.length === 1) {
     const firstScore = pointsData[0].score;
-    const baseScore = Math.max(400, firstScore - 25);
-    pointsData.unshift({ label: '起始基準', score: baseScore });
+    const hasPlacement = Number(baselineScore) > 0;
+    pointsData.unshift({ label: hasPlacement ? '落點前測' : '起始', score: hasPlacement ? Number(baselineScore) : firstScore });
   }
 
   const w = 520;
