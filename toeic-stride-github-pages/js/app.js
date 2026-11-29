@@ -2800,6 +2800,7 @@ function renderVocabView() {
               <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
                 <span class="tag ${wordObj.level === 'gold' ? 'tag-gold' : 'tag-foundation'}">${wordObj.custom ? '自建生字' : (wordObj.level === 'gold' ? '金色證書 750–860+' : '基礎穩固 550–700')}</span>
                 <span class="tag tag-theme">${esc(THEMES[wordObj.theme]?.label || wordObj.theme)}</span>
+                <span class="tag tag-part">${Number(state.srs[wordObj.id]?.reviews) > 0 ? '到期複習（不計每日量）' : '新字（計入每日量）'}</span>
                 ${ui.vocabCombo > 0 ? `<span class="combo-pill">連對 ${ui.vocabCombo}</span>` : ''}
               </div>
               <div style="display:flex; gap:0.35rem; align-items:center;">
@@ -2888,6 +2889,7 @@ function renderVocabView() {
   const saved = isBookmarked(state.savedWords, card.id);
   const noteObj = state.notes[card.id];
   const isZhFront = vp.direction === 'zh-en';
+  const isReviewCard = Number(state.srs[card.id]?.reviews) > 0;
 
   return `
     <section>
@@ -2899,6 +2901,7 @@ function renderVocabView() {
             <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
               <span class="tag ${card.level === 'gold' ? 'tag-gold' : 'tag-foundation'}">${card.custom ? '自建生字' : (card.level === 'gold' ? '金色證書 750–860+' : '基礎穩固 550–700')}</span>
               <span class="tag tag-theme">${esc(THEMES[card.theme]?.label || card.theme)}</span>
+              <span class="tag tag-part">${isReviewCard ? '到期複習（不計每日量）' : '新字（計入每日量）'}</span>
             </div>
             <button type="button" id="btn-bookmark-word" class="btn btn-ghost btn-sm" data-action="toggle-bookmark" data-type="word" data-id="${card.id}">
               ${svgIcon(saved ? 'bookmark-solid' : 'bookmark', 13)} ${saved ? '已加入收藏夾' : '加入收藏'}
@@ -3111,6 +3114,7 @@ function renderProVocabToolView() {
           <div class="card-top-bar">
             <div style="display:flex; gap:0.45rem; align-items:center; flex-wrap:wrap;">
               <span class="tag tag-part">${isSpeed ? '10 秒限時快刷' : '多口音聽音辨字'}</span>
+              <span class="tag tag-part">${Number(state.srs[wordObj.id]?.reviews) > 0 ? '到期複習（不計每日量）' : '新字（計入每日量）'}</span>
               ${isSpeed && !revealed ? `<span id="speed-timer-sec" class="pace-badge pace-normal">${ui.openMenuId ? `已暫停 ${(remainDisplayMs / 1000).toFixed(1)}s` : `${(remainDisplayMs / 1000).toFixed(1)}s`}</span>` : ''}
               ${ui.vocabCombo > 0 ? `<span class="combo-pill">連對 ${ui.vocabCombo}</span>` : ''}
             </div>

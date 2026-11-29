@@ -304,6 +304,7 @@ export function reviewVocabCard(state, wordId, rating) {
     reviews: 0,
     updatedAt: 0
   };
+  const isFirstLearn = !Number(prev.reviews);
 
   let { reps, interval, ease } = prev;
 
@@ -340,10 +341,12 @@ export function reviewVocabCard(state, wordId, rating) {
     updatedAt: now
   };
 
-  logDailyActivity(state, { words: 1 });
+  if (isFirstLearn) {
+    logDailyActivity(state, { words: 1 });
+  }
   snapshotDailyScore(state);
   saveState(state);
-  return state.srs[wordId];
+  return { ...state.srs[wordId], isFirstLearn };
 }
 
 export function recordQuestionAttempt(
