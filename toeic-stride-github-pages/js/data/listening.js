@@ -42,8 +42,8 @@ const CORE_LISTENING_SETS = [
         theme: 'office',
         blindOptions: true,
         numberLabel: '1',
-        stem: 'Listen to the four statements and select the one that best describes the photograph.',
-        stemZh: '請聽四個敘述，選出最能適切描述照片內容的選項。',
+        stem: 'Question #1: Listen to the four statements and select the one that best describes the photograph (商務簡報與地圖講解情境).',
+        stemZh: '請聽四個敘述，選出最能適切描述照片內容的選項（商務簡報與地圖講解情境）。',
         options: [
           '(A) A presenter is pointing at a map on the screen.',
           '(B) Workers are hanging curtains over the window.',
@@ -99,8 +99,8 @@ const CORE_LISTENING_SETS = [
         theme: 'manufacturing',
         blindOptions: true,
         numberLabel: '2',
-        stem: 'Listen to the four statements and select the one that best describes the photograph.',
-        stemZh: '請聽四個敘述，選出最能適切描述照片內容的選項。',
+        stem: 'Question #2: Listen to the four statements and select the one that best describes the photograph (倉儲物流與多層貨架).',
+        stemZh: '請聽四個敘述，選出最能適切描述照片內容的選項（倉儲物流與多層貨架）。',
         options: [
           '(A) A worker is pushing a loaded cart down the aisle.',
           '(B) Merchandise has been arranged on multi-tiered shelves.',
